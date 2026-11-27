@@ -94,7 +94,7 @@ check(st(g, A).can_verdict && st(g, B).can_verdict && !st(g, C).can_verdict, "oc
 g.answer(A, { verdict: false }, "pl");
 check(g.r.phase === "round", "jeden głos jeszcze nie kończy");
 g.answer(B, { verdict: false }, "pl");
-check(g.r.phase === "reveal" && !t.success && A.history.at(-1) === 300, "werdykt nie: pozostali dostają 100 x deklaracja");
+check(g.r.phase === "reveal" && !t.success && A.history.at(-1) === 0 && Object.values(g.r.players).every(p => p.history.at(-1) === 0), "werdykt nie: nikt nie dostaje punktów (licytujący 0, reszta 0)");
 
 [g, [A, B]] = room(2, {}, ["licytacja"]); g.start();
 let cur = g.r.task.order[0];
@@ -116,6 +116,7 @@ g.answer(B, { start_timer: true }, "pl");
 adv(g, 11);
 g.answer(B, { verdict: true }, "pl"); g.answer(C, { verdict: true }, "pl");
 check(g.r.phase === "reveal" && t.success && A.history.at(-1) === 400, "werdykt tak: 200 x deklaracja");
+check(B.history.at(-1) === 0 && C.history.at(-1) === 0 && B.score === 0 && C.score === 0, "sukces: pozostali dostają 0 pkt (tylko licytujący punktuje)");
 
 
 console.log("licytacja: dopasowanie na żywo = ocena końcowa");
@@ -720,4 +721,61 @@ console.log("Hot buzz: muzyka, buzzer, blokada po pudle");
   check(g.r.phase === "reveal" && st(g, A).untimed, "koniec klipu: koniec rundy");
   check(normSettings({ buzz_answer: 99 }).buzz_answer === 20 && normSettings({ bomb_fuse: "x" }).bomb_fuse === "normal", "zakresy ustawień");
 }
+console.log("odpowiedzi: duplikat i spóźnienie bez fałszywego błędu");
+{
+  let [g, [A, B]] = room(2, {}, ["kadry"]); g.start(); const t = g.r.task;
+  const title = t.movie.title;
+  const r1 = g.answer(A, { text: title }, "en"), sc = A.score;
+  const r2 = g.answer(A, { text: title }, "en");
+  check(r1.correct && r1.points > 0 && sc > 0, "kadry: pierwsza odpowiedź przyjęta z punktami");
+  check(r2.ok === true && r2.correct === true && r2.already === true && A.score === sc, "kadry: drugie wysłanie: ok + already, bez drugich punktów i bez błędu");
+  check(g.answer(B, { text: "zzzz nie ma takiego" }, "en").correct === false, "kadry: zła odpowiedź to nadal correct=false");
+  g.next();
+  const late = g.answer(B, { text: title }, "en");
+  check(late.ok === false && late.reason === "late", "po końcu rundy odpowiedź dostaje reason=late");
+
+  [g, [A, B]] = room(2, {}, ["rok"]); g.start();
+  const y = g.r.task.movie.year;
+  check(g.answer(A, { year: y }, "pl").ok === true && A.ans === y, "rok: odpowiedź przyjęta");
+  const dd = g.answer(A, { year: y + 3 }, "pl");
+  check(dd.ok === true && dd.already === true && A.ans === y, "rok: drugie wysłanie to ok + already, wartość bez zmian");
+
+  [g, [A, B]] = room(2, { lic_answer: 30 }, ["licytacja"]);
+  g.r.pack.questions = [{ id: 99, prompt_pl: "Filmy", prompt_en: "Films", answers: ANS }];
+  g.start();
+  g.r.task.order = [A.id, B.id]; g.r.task.turn = 0;
+  g.answer(A, { bid: 2 }, "pl"); g.answer(B, { pass: true }, "pl");
+  const pre = g.answer(A, { text: "Lśnienie" }, "pl");
+  check(pre.ok === false && pre.reason === "late", "licytacja: wpis przed timerem dostaje reason");
+  g.answer(B, { start_timer: true }, "pl");
+  const nb = g.answer(B, { text: "Lśnienie" }, "pl");
+  check(nb.ok === false && nb.reason === "late", "licytacja: wpis od nie-licytującego dostaje reason");
+}
+
+console.log("licytacja: punkty dostaje tylko odpowiadający");
+{
+  let [g, [A, B, C]] = room(3, { lic_answer: 30 }, ["licytacja"]);
+  g.r.pack.questions = [{ id: 99, prompt_pl: "Filmy", prompt_en: "Films", answers: ANS }];
+  g.start(); let t = g.r.task;
+  t.order = [A.id, B.id, C.id]; t.turn = 0;
+  g.answer(A, { bid: 2 }, "pl"); g.answer(B, { pass: true }, "pl"); g.answer(C, { pass: true }, "pl");
+  g.answer(B, { start_timer: true }, "pl");
+  g.answer(A, { text: "Lśnienie" }, "pl"); g.answer(A, { text: "Zielona mila" }, "pl");
+  adv(g, LIC_DONE_DELAY + 1);
+  check(g.r.phase === "reveal" && t.success, "sukces z listy");
+  check(eq([A.score, B.score, C.score], [400, 0, 0]), `sukces: tylko odpowiadający 200 x deklaracja, reszta 0 (${A.score}, ${B.score}, ${C.score})`);
+
+  [g, [A, B, C]] = room(3, { lic_answer: 30 }, ["licytacja"]);
+  g.r.pack.questions = [{ id: 99, prompt_pl: "Filmy", prompt_en: "Films", answers: ANS }];
+  g.start(); t = g.r.task;
+  t.order = [A.id, B.id, C.id]; t.turn = 0;
+  g.answer(A, { bid: 3 }, "pl"); g.answer(B, { pass: true }, "pl"); g.answer(C, { pass: true }, "pl");
+  g.answer(B, { start_timer: true }, "pl");
+  g.answer(A, { text: "Lśnienie" }, "pl");
+  adv(g, 31);
+  g.answer(B, { verdict: false }, "pl"); g.answer(C, { verdict: false }, "pl");
+  check(g.r.phase === "reveal" && !t.success, "porażka po czasie (1 z 3 odpowiedzi)");
+  check(eq([A.score, B.score, C.score], [0, 0, 0]) && [A, B, C].every(p => p.history.at(-1) === 0), "porażka: nikt nie dostaje punktów");
+}
+
 console.log(`\nOK: ${OK} sprawdzeń`);

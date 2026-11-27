@@ -339,7 +339,7 @@ def main():
     a.req("POST", f"/api/rooms/{code}/guess", {**A, "verdict": False})
     sr = st(a, A)
     pts = {p["name"]: p["score"] for p in sr["players"]}
-    check(sr["phase"] == "reveal" and pts == {"Ala": 500, "Bob": 0}, f"werdykt nie: pozostali po 100 x oferta ({pts})")
+    check(sr["phase"] == "reveal" and pts == {"Ala": 0, "Bob": 0}, f"werdykt nie: nikt nie dostaje punktów ({pts})")
     check((sr.get("answer") or {}).get("prompt") == "Wymień potwory z kosmosu (PL)", "odsłona pokazuje pytanie")
 
     # --- 13 pytań bez odpowiedzi: wszystkie w puli, rundy bez powtórzeń

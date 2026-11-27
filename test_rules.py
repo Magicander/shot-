@@ -114,7 +114,7 @@ check(r.state(A)["can_verdict"] and r.state(B)["can_verdict"] and not r.state(C)
 r.answer(A, {"verdict": False}, "pl")
 check(r.phase == "round", "jeden głos jeszcze nie kończy")
 r.answer(B, {"verdict": False}, "pl")
-check(r.phase == "reveal" and not t["success"] and A["history"][-1] == 300, "werdykt nie: pozostali dostają 100 x deklaracja")
+check(r.phase == "reveal" and not t["success"] and A["history"][-1] == 0 and B["history"][-1] == 0 and all(p["history"][-1] == 0 for p in r.players.values()), "werdykt nie: nikt nie dostaje punktów (licytujący 0, reszta 0)")
 
 r, (A, B) = room(2, {}, modes=["licytacja"]); r.start()
 cur = r.task["order"][0]
@@ -135,6 +135,7 @@ r.answer(B, {"start_timer": True}, "pl")
 adv(r, 11)
 r.answer(B, {"verdict": True}, "pl"); r.answer(C, {"verdict": True}, "pl")
 check(r.phase == "reveal" and t["success"] and A["history"][-1] == 400, "werdykt tak: 200 x deklaracja")
+check(B["history"][-1] == 0 and C["history"][-1] == 0 and B["score"] == 0 and C["score"] == 0, "sukces: pozostali dostają 0 pkt (tylko licytujący punktuje)")
 
 
 print("licytacja: dopasowanie na żywo = ocena końcowa")
@@ -761,6 +762,61 @@ check(_music.score_entry({"title": "Halloween Theme REACTION", "duration": 180},
 _rms = [100.0] * 20 + [3000.0] * 30 + [200.0] * 60
 check(18 <= _music.pick_window(_rms) <= 25, "muzyka: okno 25 s w najgłośniejszym fragmencie")
 check(_music.url_start("https://youtu.be/abc?t=1m13s") == 73, "muzyka: start z linku")
+
+print("odpowiedzi: duplikat i spóźnienie bez fałszywego błędu")
+r, (A, B) = room(2, {}, modes=["kadry"]); r.start(); t = r.task
+_title = t["movie"]["title"]
+_r1 = r.answer(A, {"text": _title}, "en"); _sc = A["score"]
+_r2 = r.answer(A, {"text": _title}, "en")
+check(_r1.get("correct") and _r1.get("points", 0) > 0 and _sc > 0, "kadry: pierwsza odpowiedź przyjęta z punktami")
+check(_r2.get("ok") is True and _r2.get("correct") is True and _r2.get("already") and A["score"] == _sc,
+      "kadry: ten sam gracz wysyła drugi raz: ok + already, bez drugich punktów i bez błędu")
+check(r.answer(B, {"text": "zzzz nie ma takiego"}, "en").get("correct") is False, "kadry: zła odpowiedź to nadal correct=false")
+r.next()
+_late = r.answer(B, {"text": _title}, "en")
+check(_late.get("ok") is False and _late.get("reason") == "late", "po końcu rundy odpowiedź dostaje reason=late (klient pokazuje komunikat)")
+
+r, (A, B) = room(2, {}, modes=["rok"]); r.start(); t = r.task
+_y = t["movie"]["year"]
+check(r.answer(A, {"year": _y}, "pl").get("ok") is True and A["ans"] == _y, "rok: odpowiedź przyjęta")
+_d = r.answer(A, {"year": _y + 3}, "pl")
+check(_d.get("ok") is True and _d.get("already") and A["ans"] == _y, "rok: drugie wysłanie to ok + already, wartość się nie zmienia")
+
+r, (A, B) = room(2, {"lic_answer": 30}, modes=["licytacja"])
+r.pack["questions"] = [{"id": 99, "prompt_pl": "Filmy", "prompt_en": "Films", "answers": ANS}]
+r.start(); t = r.task
+t["order"] = [A["id"], B["id"]]; t["turn"] = 0
+r.answer(A, {"bid": 2}, "pl"); r.answer(B, {"pass": True}, "pl")
+_pre = r.answer(A, {"text": "Lśnienie"}, "pl")
+check(_pre.get("ok") is False and _pre.get("reason") == "late", "licytacja: wpis przed timerem dostaje reason, nie ogólny błąd")
+r.answer(B, {"start_timer": True}, "pl")
+_nb = r.answer(B, {"text": "Lśnienie"}, "pl")
+check(_nb.get("ok") is False and _nb.get("reason") == "late", "licytacja: wpis od nie-licytującego dostaje reason")
+
+print("licytacja: punkty dostaje tylko odpowiadający")
+r, (A, B, C) = room(3, {"lic_answer": 30}, modes=["licytacja"])
+r.pack["questions"] = [{"id": 99, "prompt_pl": "Filmy", "prompt_en": "Films", "answers": ANS}]
+r.start(); t = r.task
+t["order"] = [A["id"], B["id"], C["id"]]; t["turn"] = 0
+r.answer(A, {"bid": 2}, "pl"); r.answer(B, {"pass": True}, "pl"); r.answer(C, {"pass": True}, "pl")
+r.answer(B, {"start_timer": True}, "pl")
+r.answer(A, {"text": "Lśnienie"}, "pl"); r.answer(A, {"text": "Zielona mila"}, "pl")
+adv(r, rooms.LIC_DONE_DELAY + 1)
+check(r.phase == "reveal" and t["success"], "sukces z listy")
+check((A["score"], B["score"], C["score"]) == (400, 0, 0), f"sukces: tylko odpowiadający 200 x deklaracja, reszta 0 ({A['score']}, {B['score']}, {C['score']})")
+
+r, (A, B, C) = room(3, {"lic_answer": 30}, modes=["licytacja"])
+r.pack["questions"] = [{"id": 99, "prompt_pl": "Filmy", "prompt_en": "Films", "answers": ANS}]
+r.start(); t = r.task
+t["order"] = [A["id"], B["id"], C["id"]]; t["turn"] = 0
+r.answer(A, {"bid": 3}, "pl"); r.answer(B, {"pass": True}, "pl"); r.answer(C, {"pass": True}, "pl")
+r.answer(B, {"start_timer": True}, "pl")
+r.answer(A, {"text": "Lśnienie"}, "pl")
+adv(r, 31)
+r.answer(B, {"verdict": False}, "pl"); r.answer(C, {"verdict": False}, "pl")
+check(r.phase == "reveal" and not t["success"], "porażka po czasie (1 z 3 odpowiedzi)")
+check((A["score"], B["score"], C["score"]) == (0, 0, 0) and all(p["history"][-1] == 0 for p in (A, B, C)),
+      "porażka: nikt nie dostaje punktów (odpowiadający 0, pozostali 0)")
 
 # składnia frontendu — zepsuty i18n.js wyłącza całą stronę
 import subprocess, pathlib

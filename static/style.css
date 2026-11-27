@@ -156,6 +156,7 @@ footer{padding:30px 0 50px;text-align:center;color:var(--muted);font-size:14px}
 .stage{position:relative;border-radius:28px;overflow:hidden;background:#000;aspect-ratio:16/9;box-shadow:var(--shadow)}
 .stage:not(.textstage) img{width:100%;height:100%;object-fit:cover;animation:fadein .5s}
 @keyframes fadein{from{opacity:0;transform:scale(1.02)}to{opacity:1}}
+@keyframes fadeop{from{opacity:0}to{opacity:1}}
 .stage .lvl{position:absolute;left:14px;top:14px;background:var(--bone);color:var(--ink);border-radius:999px;padding:6px 14px;font-family:var(--display);font-weight:700;font-size:16px}
 .stage .clock:empty,.hc:empty{display:none}
 .clock{position:absolute;right:14px;top:14px;background:var(--ink);color:var(--paper);border-radius:999px;padding:6px 14px;font-family:var(--display);font-weight:700;font-size:20px;min-width:64px;text-align:center}
@@ -173,7 +174,7 @@ footer{padding:30px 0 50px;text-align:center;color:var(--muted);font-size:14px}
 .ac li{padding:12px 14px;border-radius:14px;cursor:pointer;font-weight:500}
 .ac li.on,.ac li:hover{background:var(--orange-l)}
 .feedback{min-height:30px;margin-top:10px;font-weight:700;font-size:18px}
-.feedback.bad{color:var(--err)} .feedback.good{color:var(--ok)}
+.feedback.bad{color:var(--err)} .feedback.good{color:var(--ok)} .feedback.pending{color:var(--muted,#6b645a)}
 .gotit{background:var(--ink);color:var(--paper);border-radius:28px;padding:20px 24px;display:flex;align-items:center;gap:16px;margin-top:6px}
 .gotit .display{font-size:44px;color:var(--orange)}
 .board h3{font-size:28px;margin-bottom:6px}
@@ -256,7 +257,9 @@ footer{padding:30px 0 50px;text-align:center;color:var(--muted);font-size:14px}
 .modecard input:focus-visible ~ .mtop .tick{box-shadow:0 0 0 4px var(--orange-l)}
 .tag.mode{background:var(--orange);color:#fff;border-color:var(--orange)}
 .timeline.one{grid-template-columns:1fr}
-.stage.zoom img{transition:none;will-change:transform}
+/* zoom: animacja wejścia tylko na opacity (fadein ruszał transform i przy każdym przerysowaniu "wyrzucał" kadr z aktualnego zbliżenia) */
+.stage.zoom{isolation:isolate}
+.stage.zoom img{transition:none;animation:fadeop .35s;will-change:transform;backface-visibility:hidden;transform-origin:50% 50%;user-select:none;-webkit-user-drag:none}
 .stage.posterstage{aspect-ratio:auto;display:flex;justify-content:center;background:var(--ink);padding:56px 0 18px}
 .stage.posterstage canvas{width:min(100%,340px);height:auto;aspect-ratio:2/3;border-radius:12px;display:block}
 .stage.textstage{aspect-ratio:auto;min-height:300px;background:var(--card);color:var(--ink);padding:18px 22px 26px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;justify-items:center;text-align:center;border:2px solid var(--line);gap:8px 12px}

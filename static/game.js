@@ -153,6 +153,22 @@ $("#dolacz").onsubmit = async e => {
 /* ---------------- pokój ---------------- */
 let CODE, ME, S = null, titles = [], pollT, localT0 = 0, lastKey = "", tickT;
 
+/* Zegar rundy liczony od jednego, stałego punktu startu. Wcześniej każdy nowy stan (np. cudzy błędny strzał)
+   zerował zegar przy odbiorze, więc opóźnienie sieci cofało zoom/plakat/zegar o ułamek sekundy. Teraz w obrębie
+   tej samej rundy start przesuwa się tylko do przodu (mniejsze opóźnienie), a cofnięcie o >1,5 s uznajemy za prawdziwy reset. */
+let elAnchor = {key: "", start: 0};
+const anchorKey = () => [S.round, S.mode, S.sub || "", S.turn || "", S.bid || 0].join("|");
+function anchorElapsed() {
+  if (!S || S.phase !== "round" || typeof S.elapsed !== "number") { elAnchor = {key: "", start: 0}; return; }
+  const key = anchorKey(), start = localT0 - S.elapsed * 1000;
+  if (key === elAnchor.key && start > elAnchor.start && start - elAnchor.start < 1500) return;
+  elAnchor = {key, start};
+}
+function elapsedNow() {
+  if (S && elAnchor.key === anchorKey()) return Math.max(0, (performance.now() - elAnchor.start) / 1000);
+  return S.elapsed + (performance.now() - localT0) / 1000;
+}
+
 async function enterRoom(code) {
   CODE = code; document.title = `${BRAND}* - ${T("pokój {code}", {code})}`;
   $("#home").classList.add("hidden"); $("#room").classList.remove("hidden");
@@ -176,7 +192,7 @@ async function gotState(s) {
     else if (s.pack.id === "custom") titles = await api(`/api/packs/custom/titles?packs=${(s.pack.source_ids || []).join(",")}`);
     else titles = await api(`/api/packs/${s.pack.id}/titles`);
   }
-  S = s; localT0 = performance.now(); render();
+  S = s; localT0 = performance.now(); anchorElapsed(); render();
 }
 function roomGone(msg) {
   wsDead = true; localStorage.removeItem("kadr_room_" + CODE);
@@ -205,10 +221,21 @@ function wsConnect() {
 }
 function rpc(a, b = {}) {
   return new Promise((ok, fail) => {
-    if (!ws || ws.readyState !== 1) { wsConnect(); return fail(new Error(T("Łączę ponownie..."))); }
-    const id = ++wsSeq; wsPending[id] = {ok, fail};
-    ws.send(JSON.stringify({id, a, b}));
-    setTimeout(() => { if (wsPending[id]) { delete wsPending[id]; fail(new Error(T("Coś poszło nie tak"))); } }, 8000);
+    const send = () => {
+      const id = ++wsSeq; wsPending[id] = {ok, fail};
+      try { ws.send(JSON.stringify({id, a, b})); } catch (e) { delete wsPending[id]; return fail(new Error(T("Łączę ponownie..."))); }
+      setTimeout(() => { if (wsPending[id]) { delete wsPending[id]; fail(new Error(T("Coś poszło nie tak"))); } }, 10000);
+    };
+    if (ws && ws.readyState === 1) return send();
+    // gniazdo właśnie się łączy (po uśpieniu telefonu, zmianie sieci): czekamy do 6 s zamiast od razu pokazywać błąd
+    wsConnect();
+    const t0 = Date.now();
+    const wait = () => {
+      if (ws && ws.readyState === 1) return send();
+      if (wsDead || Date.now() - t0 > 6000) return fail(new Error(T("Łączę ponownie...")));
+      setTimeout(wait, 80);
+    };
+    wait();
   });
 }
 if (WS_MODE) document.addEventListener("visibilitychange", () => { if (!document.hidden && CODE && ME) wsConnect(); });
@@ -227,7 +254,8 @@ async function poll() {
   pollT = setTimeout(poll, S && S.phase === "round" ? 800 : 1200);
 }
 async function act(action, body = {}) {
-  try { const d = await roomCall(action, body); lastKey = ""; if (!WS_MODE) { S = d; localT0 = performance.now(); render(); } }
+  // WS: stan przychodzi sam, przed odpowiedzią; wymuszanie przerysowania robiło zbędny rebuild widoku (u gracza gubił komunikat, w zoomie migał obraz)
+  try { const d = await roomCall(action, body); if (!WS_MODE) { lastKey = ""; S = d; localT0 = performance.now(); anchorElapsed(); render(); } }
   catch (e) { toast(e.message); }
 }
 
@@ -245,7 +273,7 @@ function playerList(players, opts = {}) {
 const MODE_INFO = {
   kadry: ["Kadry", "Trzy kadry z filmu, od najtrudniejszego. Im szybciej zgadniesz, tym więcej punktów."],
   zoom: ["Zoom", "Mocne zbliżenie fragmentu kadru, które powoli się oddala. Zgadnij tytuł jak najwcześniej."],
-  licytacja: ["Licytacja", "Pytanie z listą odpowiedzi. Gracze licytują po kolei. Zwycięzca wymienia odpowiedzi, a timer puszcza przeciwnik. Sprawdzający klika Poprawnie albo Źle od razu. Gdy wszyscy ocenią, gra pokazuje wyniki i gospodarz klika dalej. Sukces: 200 pkt za każdą zadeklarowaną. Porażka: pozostali dostają po 100 pkt za każdą."],
+  licytacja: ["Licytacja", "Pytanie z listą odpowiedzi. Gracze licytują po kolei. Zwycięzca wymienia odpowiedzi, a timer puszcza przeciwnik. Sprawdzający klika Poprawnie albo Źle od razu. Gdy wszyscy ocenią, gra pokazuje wyniki i gospodarz klika dalej. Sukces: 200 pkt za każdą zadeklarowaną. Porażka: 0 pkt, pozostali nie dostają nic."],
   rok: ["Który rok", "Podaj rok premiery. Dokładny rok to 1000 pkt, każdy rok różnicy zabiera około 30 procent, ponad 8 lat to zero."],
   kolejnosc: ["Ułóż po kolei", "Ułóż 4 filmy od najstarszego do najnowszego. 250 pkt za każde dobre miejsce."],
   plakat: ["Plakat", "Plakat odsłania się stopniowo. Im wcześniej zgadniesz, tym więcej punktów."],
@@ -409,7 +437,7 @@ function saveSettings() {
 }
 function sendSetup(body) {
   const b = {modes: S.modes, settings: S.settings, ...body};
-  return roomCall("setup", b).then(d => { if (!WS_MODE) { S = d; localT0 = performance.now(); } lastKey = ""; render(); saveSettings(); })
+  return roomCall("setup", b).then(d => { if (!WS_MODE) { S = d; localT0 = performance.now(); anchorElapsed(); } lastKey = ""; render(); saveSettings(); })
     .catch(e => toast(e.message));
 }
 const patch = p => sendSetup({settings: {...S.settings, ...p}});
@@ -643,7 +671,7 @@ function renderRound(v, keepInput) {
       <div class="timeline-labels">${LEVELS.map((l, i) => `<span class="${i <= S.stage ? "on" : ""}">${l[1]}</span>`).join("")}</div>`;
     input = S.voice ? voiceDock(m) : m.got ? gotBox(m, LANG === "en" ? T("Na kadrze {lvl} po {secs} s. Czekamy na resztę.", {lvl: LEVELS[m.got.stage][1], secs: m.got.secs}) : `Na kadrze ${LEVELS[m.got.stage][1]}m po ${m.got.secs} s. Czekamy na resztę.`) : guessForm();
   } else if (mode === "zoom") {
-    stage = `<div class="stage zoom"><img id="zimg" src="${S.img}" alt="${T("Fragment kadru")}" style="transform-origin:${S.ox * 100}% ${S.oy * 100}%"><span class="lvl">${T("zoom · kadr się oddala")}</span><span class="clock" id="clock"></span></div>${bar()}`;
+    stage = `<div class="stage zoom"><img id="zimg" src="${S.img}" data-src="${esc(S.img)}" alt="${T("Fragment kadru")}" decoding="async" draggable="false" style="transform-origin:${S.ox * 100}% ${S.oy * 100}%;transform:scale3d(${zoomScale(zoomFrac()).toFixed(4)},${zoomScale(zoomFrac()).toFixed(4)},1)"><span class="lvl">${T("zoom · kadr się oddala")}</span><span class="clock" id="clock"></span></div>${bar()}`;
     input = titleInput();
   } else if (mode === "plakat") {
     stage = `<div class="stage posterstage"><canvas id="pc" width="400" height="600" aria-label="${T("Plakat filmu")}"></canvas><span class="lvl">${S.style === "pix" ? T("plakat · wyostrza się") : T("plakat · odsłania się")}</span><span class="clock" id="clock"></span></div>${bar()}`;
@@ -693,7 +721,9 @@ function renderRound(v, keepInput) {
   } else if (mode === "hotbuzz") {
     [stage, input] = renderBuzz(m);
   }
+  const keepZoom = mode === "zoom" && $("#zimg") && $("#zimg").dataset.src === S.img ? $("#zimg") : null;
   v.innerHTML = `<div class="game"><div class="gmain">${hud()}${stage}<div class="dock" id="dock">${input}${hostDock()}</div></div>${board()}</div><div class="sheetbg" id="sheetbg"></div>`;
+  if (keepZoom) { const nz = $("#zimg"); if (nz) nz.replaceWith(keepZoom); }   // ten sam węzeł obrazu: bez przeładowania i bez ponownego fade-in
   wireCommon();
   updateClock(true);
   fitStage();
@@ -701,7 +731,8 @@ function renderRound(v, keepInput) {
   if ($("#gf")) setupGuess(prev, hadFocus || (!keepInput && fine), mode === "licytacja");
   if ($("#yf")) {
     const y = $("#y"); y.value = prevY; if (hadFocus || (!keepInput && fine)) y.focus({preventScroll: true});
-    $("#yf").onsubmit = async e => { e.preventDefault(); const n = parseInt(y.value, 10); if (!(n >= 1880 && n <= 2100)) return toast(T("Podaj rok, np. 1984")); await guessAct({year:n}); };
+    let ysending = false;
+    $("#yf").onsubmit = async e => { e.preventDefault(); const n = parseInt(y.value, 10); if (!(n >= 1880 && n <= 2100)) return toast(T("Podaj rok, np. 1984")); if (ysending) return; ysending = true; const yb = $("#yf button"); if (yb) yb.disabled = true; try { await guessAct({year:n}); } finally { ysending = false; if (yb) yb.disabled = false; } };
   }
   if ((mode === "kolejnosc" || mode === "top") && !S.mine) {
     if (mode === "kolejnosc") v.querySelectorAll("[data-up],[data-dn]").forEach(b => b.onclick = () => {
@@ -750,7 +781,7 @@ function renderAuction(m) {
     <li>${T("Gra losuje, kto zaczyna. Potem gracze po kolei: podbijasz ofertę albo pasujesz. Na ruch masz {n} s, potem automatyczny pas.", {n: S.bid_seconds})}</li>
     <li>${T("Licytacja kończy się, gdy zostanie jedna osoba. Wygrywa najwyższa oferta.")}</li>
     <li>${T("Zwycięzca wymienia odpowiedzi (wpisuje albo mówi na głos). Timer puszcza przeciwnik (nie startuje sam). Na wypowiedź jest {n} s.", {n: secs})}</li>
-    <li>${T("Sprawdzający klika Poprawnie albo Źle od razu, gdy usłyszy dość odpowiedzi — nie czeka na koniec czasu. Gdy wszyscy ocenią albo licytujący zbierze deklarację z listy, gra przechodzi do wyników (gospodarz klika dalej). Sukces: 200 pkt za każdą zadeklarowaną. Porażka: pozostali dostają po 100 pkt za każdą.")}</li></ol></details>`;
+    <li>${T("Sprawdzający klika Poprawnie albo Źle od razu, gdy usłyszy dość odpowiedzi — nie czeka na koniec czasu. Gdy wszyscy ocenią albo licytujący zbierze deklarację z listy, gra przechodzi do wyników (gospodarz klika dalej). Sukces: 200 pkt za każdą zadeklarowaną. Porażka: 0 pkt, pozostali nie dostają nic.")}</li></ol></details>`;
   const hist = (S.history || []).length ? `<p class="muted small-note">${S.history.map(h => h.bid ? T("{name}: {n}", {name: esc(h.name), n: h.bid}) : T("{name}: pas", {name: esc(h.name)})).join(" · ")}</p>` : "";
   if (S.sub === "bid") {
     const myTurn = S.turn === S.me;
@@ -1056,15 +1087,24 @@ function renderBombReveal(a) {
     ${(a.examples || []).length ? `<p class="muted small-note">${T("Przykłady: {list}", {list: a.examples.map(esc).join(", ")})}</p>` : ""}</div>`;
 }
 
+/* po odpowiedzi serwera bez wyniku: dociągamy aktualny stan (WS: wymuszone rozesłanie, HTTP: od razu poll) */
+function refreshState() {
+  lastKey = "";
+  if (WS_MODE) rpc("state").catch(() => {}); else poll();
+}
 async function guessAct(body) {
-  try { await roomCall("guess", body); lastKey = ""; if (!WS_MODE) poll(); }
+  try {
+    const r = await roomCall("guess", body);
+    if (!WS_MODE) { lastKey = ""; poll(); }
+    if (r && r.reason === "late") { toast(T("Za późno na tę odpowiedź")); refreshState(); }
+  }
   catch (e) { toast(e.message); }
 }
 
 let drawn = "";
 function updateClock(force) {
   if (!S || S.phase !== "round") return;
-  const el = S.elapsed + (performance.now() - localT0) / 1000;
+  const el = elapsedNow();
   const c = $("#clock"), hc = $("#hclock"), bc = $("#bigclock");
   const setT = t => { const x = Math.max(0, Math.ceil(t)) + " s"; if (c) c.textContent = x; if (hc) hc.textContent = x; if (bc) { bc.textContent = x; bc.classList.toggle("low", t <= 10); } };
   const auctionTick = S.mode === "licytacja" && (S.sub === "bid" || S.sub === "timed");
@@ -1086,7 +1126,7 @@ function updateClock(force) {
     if (hc) hc.textContent = T("bez limitu");
     if (visual) {
       const dur = DEF_TIME[S.mode] || 30, f = Math.max(0, Math.min(1, el / dur));
-      if (S.mode === "zoom") { const z = $("#zimg"); if (z) z.style.transform = `scale(${(1 + 5 * Math.pow(1 - f, 1.5)).toFixed(3)})`; }
+      if (S.mode === "zoom") zoomStart();
       if (S.mode === "plakat") drawPoster(f, force);
     }
     return;
@@ -1102,9 +1142,32 @@ function updateClock(force) {
   const dur = S.duration || DEF_TIME[S.mode] || 30, f = Math.max(0, Math.min(1, el / dur));
   setT(dur - el);
   const b = $("#bar1"); if (b) b.style.width = (f * 100) + "%";
-  if (S.mode === "zoom") { const z = $("#zimg"); if (z) z.style.transform = `scale(${(1 + 5 * Math.pow(1 - f, 1.5)).toFixed(3)})`; }
+  if (S.mode === "zoom") zoomStart();
   if (S.mode === "plakat") drawPoster(f, force);
 }
+
+/* Zoom: jedna pętla requestAnimationFrame (płynnie przy 60 Hz) zamiast skoku co 200 ms. Zmieniamy wyłącznie
+   transform (kompozytor, bez layoutu); punkt odniesienia (transform-origin) jest stały w znaczniku. */
+const zoomScale = f => 1 + 5 * Math.pow(1 - f, 1.5);
+let zoomRaf = 0;
+function zoomFrac() {
+  if (!S || S.phase !== "round") return 0;
+  const timed = !(S.untimed || S.duration == null);
+  const dur = timed ? (S.duration || DEF_TIME.zoom) : (DEF_TIME[S.mode] || 30);
+  return Math.max(0, Math.min(1, elapsedNow() / dur));
+}
+function zoomFrame() {
+  zoomRaf = 0;
+  const z = $("#zimg");
+  if (!z || !S || S.mode !== "zoom" || S.phase !== "round") return;
+  const f = zoomFrac();
+  z.style.transform = `scale3d(${zoomScale(f).toFixed(4)},${zoomScale(f).toFixed(4)},1)`;
+  if (f < 1 && !document.hidden) zoomRaf = requestAnimationFrame(zoomFrame);
+}
+function zoomStart() {
+  if (!zoomRaf) zoomRaf = requestAnimationFrame(zoomFrame);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && S && S.mode === "zoom") zoomStart(); });
 
 let posterImg = null;
 function drawPoster(f, force) {
@@ -1223,8 +1286,10 @@ function titleHints(pool, q, limit) {
   return (pool || []).filter(t => titleMatches(t, q)).slice(0, limit || 8);
 }
 
+let guessBusy = false;     // jedna odpowiedź w locie naraz (przeżywa przerysowanie formularza)
 function setupGuess(prev, focus, auction) {
   const g = $("#g"), ac = $("#ac"), fb = $("#fb");
+  if (guessBusy) { const b0 = $("#gf") && $("#gf").querySelector("button"); if (b0) b0.disabled = true; }
   let sel = -1, items = [];
   g.value = prev;
   if (focus) g.focus({preventScroll: true});
@@ -1247,16 +1312,29 @@ function setupGuess(prev, focus, auction) {
   };
   ac.onpointerdown = e => { const li = e.target.closest("li"); if (!li) return; e.preventDefault(); g.value = fillTitle(items[+li.dataset.i]); ac.classList.add("hidden"); submit(); };
   g.onblur = () => setTimeout(() => ac.classList.add("hidden"), 150);
+  /* Wysyłanie: jedno żądanie naraz. Podczas oczekiwania na serwer pokazujemy "Wysyłam..." (po 150 ms, żeby szybka
+     odpowiedź nie migała) i ignorujemy kolejny Enter/klik, który wcześniej wysyłał duplikat i kończył się fałszywym błędem. */
   const submit = async () => {
-    const text = g.value.trim(); if (!text) return;
+    const text = g.value.trim(); if (!text || guessBusy) return;
+    guessBusy = true;
+    // widok mógł zostać przerysowany w trakcie wysyłki (stan przychodzi przed odpowiedzią): zawsze sięgamy po aktualne węzły
+    const F = () => $("#fb") || fb, G = () => $("#g") || g;
+    const say = (msg, cls) => { const f = F(); f.textContent = msg; f.className = "feedback" + (cls ? " " + cls : ""); };
+    const btn = $("#gf") && $("#gf").querySelector("button");
+    if (btn) btn.disabled = true;
+    const pend = setTimeout(() => { if (guessBusy) say(T("Wysyłam..."), "pending"); }, 150);
+    const clearPending = () => { if (F().classList.contains("pending")) say("", ""); };
     try {
-      const r = await roomCall("guess", {text});
-      if (r.correct) { if (auction) { g.value = ""; toast(T("Zaliczone: {t}", {t: r.title})); } lastKey = ""; if (!WS_MODE) poll(); }
-      else if (r.recorded) { g.value = ""; toast(T("Zapisane: {t}", {t: r.title || text})); lastKey = ""; if (!WS_MODE) poll(); }
-      else if (r.duplicate) { fb.textContent = (auction ? T("Ta odpowiedź już była.") : T("Ten film już był.")); fb.className = "feedback bad"; g.select(); }
-      else if (r.correct === false) { fb.textContent = auction ? T("\"{text}\" nie ma na liście.", {text}) : T("Nie, to nie \"{text}\". Próbuj dalej.", {text}); fb.className = "feedback bad"; g.select(); }
-      else { toast(r.error || T("Nie udało się wysłać odpowiedzi")); }
-    } catch (e) { toast(e.message); }
+      const r = await Promise.race([roomCall("guess", {text}), new Promise((_, no) => setTimeout(() => no(new Error(T("Coś poszło nie tak"))), 12000))]);
+      clearPending();
+      if (r.correct) { if (auction) { G().value = ""; toast(T("Zaliczone: {t}", {t: r.title})); } if (!WS_MODE) { lastKey = ""; poll(); } }
+      else if (r.recorded) { G().value = ""; toast(T("Zapisane: {t}", {t: r.title || text})); if (!WS_MODE) { lastKey = ""; poll(); } }
+      else if (r.duplicate) { say(auction ? T("Ta odpowiedź już była.") : T("Ten film już był."), "bad"); G().select(); }
+      else if (r.correct === false) { say(auction ? T("\"{text}\" nie ma na liście.", {text}) : T("Nie, to nie \"{text}\". Próbuj dalej.", {text}), "bad"); G().select(); }
+      else if (r.reason === "late") { toast(T("Za późno na tę odpowiedź")); refreshState(); }
+      else refreshState();      // serwer nic nie przyjął, ale też nie oznaczył błędu (np. stan się zmienił): odświeżamy bez straszenia komunikatem
+    } catch (e) { clearPending(); toast(e.message); }
+    finally { clearTimeout(pend); guessBusy = false; const b2 = $("#gf") && $("#gf").querySelector("button"); if (b2) b2.disabled = false; }
   };
   $("#gf").onsubmit = e => { e.preventDefault(); ac.classList.add("hidden"); submit(); };
 }
@@ -1488,7 +1566,7 @@ function renderReveal(v) {
   else if (mode === "licytacja") {
     body = (a.prompt ? `<p class="muted qprompt-r">${esc(a.prompt)}</p>` : "") + facesHtml(a.faces) + (a.bidder_name ? `<h2>${a.success ? T("{name} zaliczył zadanie", {name: esc(a.bidder_name)}) : T("{name} nie zaliczył zadania", {name: esc(a.bidder_name)})}</h2>
       <div class="year">${T("deklaracja: {n}", {n: a.bid})}</div>
-      <p class="muted">${T("Sprawdzający ocenili, czy licytujący wymienił tyle odpowiedzi (wpisy z listy zaliczają się same). Sukces: 200 pkt × deklaracja dla licytującego. Porażka: 100 pkt × deklaracja dla pozostałych.")}</p>
+      <p class="muted">${T("Sprawdzający ocenili, czy licytujący wymienił tyle odpowiedzi (wpisy z listy zaliczają się same). Sukces: 200 pkt × deklaracja dla licytującego. Porażka: 0 pkt. Pozostali nie dostają punktów.")}</p>
       <p class="muted">${T("Deklaracje: {list}", {list: (a.bids || []).map(b => esc(b.name) + " " + b.bid).join(", ")})}</p>
       ${(a.answers || a.missed || a.found || []).length ? `<p class="muted" style="margin:10px 0 4px">${T("Lista poprawnych odpowiedzi:")}</p><ul class="found">${(a.answers || a.missed || a.found).map(f => `<li>${showTitle(f)}</li>`).join("")}</ul>` : ""}`
       : `<h2>${T("nikt nie licytował")}</h2>`);

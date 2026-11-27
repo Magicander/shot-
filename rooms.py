@@ -1272,7 +1272,7 @@ class Room:
             return {"ok": True, "buzzer": True}
         if "text" in d:
             if sub != "answer" or p["id"] != t["buzzer"]:
-                return {"ok": False}
+                return {"ok": False, "reason": "late"}
             text = str(d.get("text") or "")[:120]
             match_lang = "pl" if (lang == "pl" or self.cfg.get("titles") in ("pl", "both")) else lang
             if movie_distance(text, t["movie"], match_lang) is None:
@@ -1350,11 +1350,9 @@ class Room:
         elif t["mode"] == "licytacja" and t["bidder"]:
             if t.get("success") is None:
                 t["success"] = False
+            # punkty dostaje tylko odpowiadający: 200 x deklaracja za sukces, 0 za porażkę; reszta zawsze 0
             for pid in self.players:
-                if t["success"]:
-                    pts[pid] = 200 * t["bid"] * x if pid == t["bidder"] else 0
-                else:
-                    pts[pid] = 0 if pid == t["bidder"] else 100 * t["bid"] * x
+                pts[pid] = 200 * t["bid"] * x if (t["success"] and pid == t["bidder"]) else 0
         elif t["mode"] == "top":
             self.top_lock_remaining()
             for pid, p in self.players.items():
@@ -1555,7 +1553,7 @@ class Room:
     # --- odpowiedzi
     def answer(self, p, d, lang):
         if self.phase != "round":
-            return {"ok": False}
+            return {"ok": False, "reason": "late"}
         t, el = self.task, time.time() - self.t0
         mode = t["mode"]
         if mode in TITLE_MODES and t["voice"]:
@@ -1585,7 +1583,8 @@ class Room:
             return {"ok": False}
         if mode in TITLE_MODES:
             if p["got"]:
-                return {"ok": False}
+                # drugie wysłanie tej samej odpowiedzi (podwójny Enter, ponowienie po opóźnieniu): już przyjęta, bez błędu
+                return {"ok": True, "correct": True, "already": True}
             text = str(d.get("text") or "")[:120]
             if movie_distance(text, t["movie"], lang) is None:
                 p["wrong"] += 1
@@ -1596,7 +1595,7 @@ class Room:
             return {"ok": True, "correct": True, "points": pts}
         if mode == "rok":
             if p["ans"] is not None:
-                return {"ok": False}
+                return {"ok": True, "already": True}
             y = int(d.get("year"))
             if not 1880 <= y <= 2100:
                 raise ValueError("year")
@@ -1606,7 +1605,7 @@ class Room:
             return {"ok": True}
         if mode == "kolejnosc":
             if p["ans"] is not None:
-                return {"ok": False}
+                return {"ok": True, "already": True}
             ids = [int(x) for x in d.get("order") or []]
             if sorted(ids) != sorted(m["id"] for m in t["items"]):
                 raise ValueError("order")
@@ -1660,9 +1659,9 @@ class Room:
                 self.tick()
                 return {"ok": True, "count": len(f)}
             if p["id"] != t["bidder"]:
-                return {"ok": False}
+                return {"ok": False, "reason": "late"}
             if not t.get("timer_started") and t.get("sub") not in ("timed", "type"):
-                return {"ok": False}
+                return {"ok": False, "reason": "late"}
             text = str(d.get("text") or "")[:120]
             if not text.strip():
                 return {"ok": False}
@@ -1692,7 +1691,7 @@ class Room:
                 raise ValueError("order")
             bucket = "own" if t.get("sub") == "own" else "guess"
             if p["id"] in t[bucket]:
-                return {"ok": False}
+                return {"ok": True, "already": True}
             t[bucket][p["id"]] = ids
             p["ans"] = ids
             self.event("answered", p["name"])

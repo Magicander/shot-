@@ -30,7 +30,13 @@ export class Room extends DurableObject {
   }
   game(exclude = null) {
     const g = new Game(this.room, this.movies, this.online(exclude));
-    g._localGraph = this.localGraph || (this.movies ? localGraph(this.movies) : null);
+    // graf filmów budujemy dopiero na żądanie (tylko Filmrun go używa); wcześniej liczył się przy KAŻDEJ wiadomości gracza
+    const room = this;
+    Object.defineProperty(g, "_localGraph", {
+      configurable: true, enumerable: false,
+      get() { return room.localGraph || (room.movies ? (room.localGraph = localGraph(room.movies)) : null); },
+      set(v) { room.localGraph = v; },
+    });
     return g;
   }
 

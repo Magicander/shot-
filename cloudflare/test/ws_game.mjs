@@ -42,9 +42,12 @@ for (;;) {
   if (["kadry", "zoom", "plakat", "aktorzy"].includes(mode)) {
     let m = mode === "kadry" ? byFrame.get(s.frames[0]) : mode === "zoom" ? byFrame.get(+s.img.match(/(\d+)\.jpg/)[1]) :
       mode === "plakat" ? byId.get(+s.img.match(/(\d+)\.jpg/)[1]) : mode === "cytat" ? data.movies.find(x => (x.quotes || []).some(q => q.text === s.quote)) : data.movies.find(x => x.cast.length && x.cast[0].name === (s.cast[0].name || s.cast[0]));
+    const t0 = Date.now();
     const w = await B.rpc("guess", { text: "zzzz nie ma takiego" }); check(w.ok && !w.d.correct, `${mode}: wrong answer rejected`);
+    check(Date.now() - t0 < 1500, `${mode}: answer round trip ${Date.now() - t0} ms`);
     const txt = m.pl_title || m.title;
     const r = await A.rpc("guess", { text: txt.toLowerCase() }); check(r.ok && r.d.correct, `${mode}: PL answer "${txt}" accepted, ${r.d && r.d.points} pts`);
+    const dup = await A.rpc("guess", { text: txt.toLowerCase() }); check(dup.ok && dup.d.ok && dup.d.correct && dup.d.already, `${mode}: duplicate send is ok+already, not an error`);
     const r2 = await B.rpc("guess", { text: m.title }); check(r2.ok && r2.d.correct, `${mode}: EN answer "${m.title}" accepted`);
   } else if (mode === "rok") {
     const m = byId.get(s.movie.id);

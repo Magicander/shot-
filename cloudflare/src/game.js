@@ -486,11 +486,20 @@ export function newRoom(code, data, rounds, kind = "pack") {
   };
 }
 
+const ACTORS_CACHE = new WeakMap();
+
 export class Game {
   // r = stan pokoju, movies = filmy pakietu, online = Set pid z otwartym połączeniem (null = wszyscy)
   constructor(r, movies, online = null) {
     this.r = r; this.movies = movies; this.online = online;
-    this.actors = actorsFromMovies(movies, (r.pack && r.pack.actors) || r.actors || []);
+    const extra = (r.pack && r.pack.actors) || r.actors || [];
+    // lista aktorów zależy tylko od filmów pakietu: liczymy raz na obiekt filmów, nie przy każdej akcji gracza
+    let hit = movies && typeof movies === "object" ? ACTORS_CACHE.get(movies) : null;
+    if (!hit || hit.extra !== extra) {
+      hit = { extra, list: actorsFromMovies(movies, extra) };
+      if (movies && typeof movies === "object") ACTORS_CACHE.set(movies, hit);
+    }
+    this.actors = hit.list;
     if (!r.cfg) r.cfg = normSettings({});          // pokoje sprzed aktualizacji
   }
   get cfg() { return this.r.cfg; }
@@ -1016,7 +1025,7 @@ export class Game {
       return { ok: true, buzzer: true };
     }
     if ("text" in d) {
-      if (sub !== "answer" || p.id !== t.buzzer) return { ok: false };
+      if (sub !== "answer" || p.id !== t.buzzer) return { ok: false, reason: "late" };
       const text = String(d.text || "").slice(0, 120);
       const matchLang = (lang === "pl" || ["pl", "both"].includes(this.cfg.titles)) ? "pl" : lang;
       if (movieDistance(text, t.movie, matchLang) === null) { this.buzzMiss(p.id, false, text); return { ok: true, correct: false }; }
@@ -1079,10 +1088,8 @@ export class Game {
         pts[pid] = 250 * p.ans.filter((a, i) => a === right[i]).length * x;
     } else if (t.mode === "licytacja" && t.bidder) {
       if (t.success == null) t.success = false;
-      for (const pid of Object.keys(r.players)) {
-        if (t.success) pts[pid] = pid === t.bidder ? 200 * t.bid * x : 0;
-        else pts[pid] = pid === t.bidder ? 0 : 100 * t.bid * x;
-      }
+      // punkty dostaje tylko odpowiadający: 200 x deklaracja za sukces, 0 za porażkę; reszta zawsze 0
+      for (const pid of Object.keys(r.players)) pts[pid] = (t.success && pid === t.bidder) ? 200 * t.bid * x : 0;
     } else if (t.mode === "top") {
       this.topLockRemaining();
       for (const pid of Object.keys(r.players)) {
@@ -1305,7 +1312,7 @@ export class Game {
   // --- odpowiedzi
   answer(p, d, lang) {
     const r = this.r;
-    if (r.phase !== "round") return { ok: false };
+    if (r.phase !== "round") return { ok: false, reason: "late" };
     d = d || {};
     const t = r.task, el = now() - r.t0, mode = t.mode;
     if (TITLE_MODES.has(mode) && t.voice) {
@@ -1332,7 +1339,8 @@ export class Game {
       return { ok: false };
     }
     if (TITLE_MODES.has(mode)) {
-      if (p.got) return { ok: false };
+      // drugie wysłanie tej samej odpowiedzi (podwójny Enter, ponowienie po opóźnieniu): już przyjęta, bez błędu
+      if (p.got) return { ok: true, correct: true, already: true };
       const text = String(d.text || "").slice(0, 120);
       if (movieDistance(text, t.movie, lang) === null) { p.wrong++; r.version++; return { ok: true, correct: false }; }
       const pts = this.award(p, el);
@@ -1340,14 +1348,14 @@ export class Game {
       return { ok: true, correct: true, points: pts };
     }
     if (mode === "rok") {
-      if (p.ans !== null) return { ok: false };
+      if (p.ans !== null) return { ok: true, already: true };
       const y = parseInt(d.year, 10);
       if (!(y >= 1880 && y <= 2100)) throw new GameError(400, "year");
       p.ans = y; this.event("answered", p.name); this.tick();
       return { ok: true };
     }
     if (mode === "kolejnosc") {
-      if (p.ans !== null) return { ok: false };
+      if (p.ans !== null) return { ok: true, already: true };
       const ids = (d.order || []).map(x => parseInt(x, 10));
       const a = ids.slice().sort((x, y) => x - y).join(), b = t.items.map(m => m.id).sort((x, y) => x - y).join();
       if (a !== b) throw new GameError(400, "order");
@@ -1384,8 +1392,8 @@ export class Game {
         r.version++; this.tick();
         return { ok: true, count: f.length };
       }
-      if (p.id !== t.bidder) return { ok: false };
-      if (!t.timer_started && !["timed", "type"].includes(t.sub)) return { ok: false };
+      if (p.id !== t.bidder) return { ok: false, reason: "late" };
+      if (!t.timer_started && !["timed", "type"].includes(t.sub)) return { ok: false, reason: "late" };
       const text = String(d.text || "").slice(0, 120);
       if (!text.trim()) return { ok: false };
       if (!ans || !ans.length) {
@@ -1410,7 +1418,7 @@ export class Game {
       const expect = t.items.map(m => m.id).slice().sort((a, b) => a - b);
       if (JSON.stringify(ids.slice().sort((a,b)=>a-b)) !== JSON.stringify(expect)) throw new GameError(400, "order");
       const bucket = t.sub === "own" ? "own" : "guess";
-      if (p.id in t[bucket]) return { ok: false };
+      if (p.id in t[bucket]) return { ok: true, already: true };
       t[bucket][p.id] = ids;
       p.ans = ids;
       this.event("answered", p.name);
