@@ -120,7 +120,14 @@ export class Room extends DurableObject {
     let kind = (opts && opts.kind) || (packId === "most" || packId === "filmrun" ? "most" : packId === "custom" ? "custom" : "pack");
     if (kind === "filmrun" || kind === "bridge") kind = "most";
     let data;
-    if (kind === "most") {
+    if (kind === "topmaker") {
+      // gra osobna bez danych pakietów: zadania są w kodzie (topmaker_tasks.js)
+      data = {
+        pack: { id: "topmaker", slug: "topmaker", name: "Topmaker", name_en: "Topmaker", color: "#7A4DFF", questions: [], modes_off: "" },
+        movies: [],
+        avail: { topmaker: { ok: true, have: 1, need: 1, reason: null } },
+      };
+    } else if (kind === "most") {
       const movies = await this.loadAllMovies();
       data = {
         pack: { id: "most", slug: "filmrun", name: "Filmrun", name_en: "Filmrun", color: "#F26B1D", questions: [], modes_off: "" },
@@ -150,7 +157,8 @@ export class Room extends DurableObject {
     data.pack = { ...(data.pack || {}), actors: actorsFromMovies(this.movies, extra) };
     this.room = newRoom(code, data, rounds, kind);
     const g = this.game();
-    if ((modes && modes.length && kind !== "most") || settings) g.configure(modes && modes.length && kind !== "most" ? modes : null, null, settings);
+    const own = kind === "most" || kind === "topmaker";
+    if ((modes && modes.length && !own) || settings) g.configure(modes && modes.length && !own ? modes : null, null, settings);
     const p = g.addPlayer(name);
     await this.ctx.storage.put("movies", this.movies);
     await this.save();

@@ -1,6 +1,7 @@
 "use strict";
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const STAR_SVG = `<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 2.5l2.9 6.1 6.6.9-4.8 4.6 1.2 6.6L12 17.5l-5.9 3.2 1.2-6.6L2.5 9.5l6.6-.9z"/></svg>`;
 const COLORS = ["#F26B1D","#1B1712","#2F8F55","#C8392B","#7A5AF8","#E0A21B","#1F7A8C","#B5487A"];
 const avColor = name => COLORS[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
 const LEVELS = [["hard",T("trudny"),1000],["medium",T("średni"),600],["easy",T("łatwy"),300]];
@@ -137,6 +138,30 @@ function renderMostEntry() {
     const d = await api("/api/rooms", {kind:"filmrun", pack_id:"most", rounds:rounds.n, name});
     setCreds(d.code, d); location.href = "/r/" + d.code;
   });
+  renderTopmakerEntry(host);
+}
+
+/* Topmaker: druga gra osobna pod pakietami (jak Filmrun), bez danych pakietów */
+function renderTopmakerEntry(host) {
+  const rounds = {n: 2};
+  host.insertAdjacentHTML("beforeend", `
+    <div class="filmrun-box topmaker-box" id="topmaker">
+      <div class="filmrun-copy">
+        <p class="filmrun-kicker">${T("gra osobna")}</p>
+        <h2>Topmaker</h2>
+        <p class="filmrun-sub">${T("Ułóż topkę i oceń cudze")}</p>
+        <p class="filmrun-desc">${T("Wszyscy dostają to samo zadanie, np. najlepsze filmy 2020 roku. Macie kilka minut, żeby poszukać w internecie i wpisać pięć tytułów. Potem oceniacie topki gwiazdkami. Wygrywa ta z najwyższą średnią.")}</p>
+        <button type="button" class="pill orange big" id="tmgo">${T("graj")}</button>
+      </div>
+      <div class="filmrun-art tm-art" aria-hidden="true">
+        <ol class="tm-mini"><li><i>1</i><span></span></li><li><i>2</i><span></span></li><li><i>3</i><span></span></li><li><i>4</i><span></span></li><li><i>5</i><span></span></li></ol>
+        <div class="tm-mini-stars">${[1,2,3,4,5].map(i => `<span class="${i <= 4 ? "on" : ""}">${STAR_SVG}</span>`).join("")}</div>
+      </div>
+    </div>`);
+  host.querySelector("#tmgo").onclick = () => askName("Topmaker", T("{rounds}. Jak cię nazywać?", {rounds: plRounds(rounds.n)}), async name => {
+    const d = await api("/api/rooms", {kind:"topmaker", pack_id:"topmaker", rounds:rounds.n, name});
+    setCreds(d.code, d); location.href = "/r/" + d.code;
+  });
 }
 
 $("#dolacz").onsubmit = async e => {
@@ -188,7 +213,7 @@ let ws = null, wsRetry = 0, wsSeq = 0, wsPending = {}, wsPing = null, wsDead = f
 
 async function gotState(s) {
   if (!titles.length || (S && S.pack.id !== s.pack.id)) {
-    if (s.kind === "most" || s.pack.id === "most") titles = [];
+    if (s.kind === "most" || s.kind === "topmaker" || s.pack.id === "most") titles = [];
     else if (s.pack.id === "custom") titles = await api(`/api/packs/custom/titles?packs=${(s.pack.source_ids || []).join(",")}`);
     else titles = await api(`/api/packs/${s.pack.id}/titles`);
   }
@@ -281,6 +306,7 @@ const MODE_INFO = {
   top: ["Top", "Najpierw układacie własną topkę tych samych filmów, od najlepszego do najgorszego (przeciągnij kafelki). Potem odtwarzacie topkę wylosowanego gracza. Za każdy film: pełne punkty za dokładne miejsce, o 1 mniej za każde miejsce pomyłki."],
   bomba: ["Bomba", "Kategoria na ekranie, bomba krąży między graczami. Kto ją ma, mówi na głos pasujący tytuł, a gospodarz klika dobra albo zła. Dobra: +100 pkt i bomba idzie dalej. Lont jest ukryty i losowy. Kto ją trzyma przy wybuchu, przegrywa rundę, reszta dostaje po 500 pkt."],
   hotbuzz: ["Hot buzz", "Leci muzyka z filmu, u wszystkich naraz. Kto pierwszy wciśnie buzzer (spacja na komputerze), wpisuje tytuł. Dobrze: do 1000 pkt, im wcześniej, tym więcej. Źle: buzzer blokuje się do końca rundy, a muzyka gra dalej dla reszty."],
+  topmaker: ["Topmaker", "Wszyscy dostają to samo zadanie, np. najlepsze filmy 2020 roku, i wpisują własną topkę. Potem oceniacie cudze topki gwiazdkami (swojej nie oceniasz). Punkty: średnia gwiazdek x 100, a najlepsza topka dostaje jeszcze 300."],
   most: ["Filmrun", "Dostajecie dwóch znanych aktorów. Start otwiera profil pierwszego (Filmweb po polsku, IMDb po angielsku). Na tamtej stronie szukacie drugiego aktora, chodząc po filmach i obsadzie. Kto pierwszy wróci i wciśnie Stop, wygrywa rundę. Ruchy na Filmwebie/IMDb są poza naszą stroną — nie śledzimy ścieżki."],
 };
 const modeName = k => T((MODE_INFO[k] && MODE_INFO[k][0]) || k);
@@ -386,6 +412,8 @@ function renderMeta() {
 
 function roundKey() {
   if (S.phase !== "round") return "";
+  // Topmaker: klucz bez szkiców i cudzych głosów, żeby widok z polami nie przerysowywał się pod palcami
+  if (S.mode === "topmaker") return ["tm", S.sub, S.task.id, S.rerolls || 0, S.mine ? S.mine.submitted : "", !!S.can_advance, S.my_done, (S.tops || []).length].join(",");
   const claims = (S.claims || []).map(c => c.pid + c.st + c.vote + c.can).join(";");
   return [S.mode, S.stage, (S.cast || []).length, S.hint_year, S.sub, (S.found || []).length, JSON.stringify(S.mine ?? null),
     claims, S.can_claim, S.can_peek, !!S.solution, S.judge, S.turn, S.bid, (S.history || []).length, S.can_count, S.closing === null ? "" : "c",
@@ -409,6 +437,7 @@ function patchLive() {
   }
   const hs = $("#sheetbtn");
   if (hs) hs.textContent = T("{pts} pkt", {pts: me().score || 0});
+  if (S.phase === "round" && S.mode === "topmaker") tmPatch();
 }
 function render() {
   renderMeta();
@@ -429,10 +458,11 @@ function render() {
 const SKEY = "kadr_settings";
 const VOICE_OK = ["kadry", "zoom", "plakat", "aktorzy", "licytacja"];
 const DEF_TIME = {kadry: 45, zoom: 30, plakat: 30, top: 45, rok: 25, kolejnosc: 40, most: 90};
-const NUM_KEYS = new Set(["time", "lic_answer", "lic_bid", "final_x", "top_n", "top_own", "top_guess", "most_time", "buzz_answer"]);
+const NUM_KEYS = new Set(["time", "lic_answer", "lic_bid", "final_x", "top_n", "top_own", "top_guess", "most_time", "buzz_answer", "tm_time", "tm_n"]);
 let ADV_OPEN = false;
 
 function saveSettings() {
+  if (S.kind === "topmaker") return;      // ustawienia osobnej gry nie mieszają się z ustawieniami pakietów
   try { localStorage.setItem(SKEY, JSON.stringify({settings: S.settings, modes: S.modes, rounds: S.rounds})); } catch {}
 }
 function sendSetup(body) {
@@ -512,6 +542,25 @@ function settingsPanel() {
       `<label class="toggle"><input type="checkbox" id="hints" ${c.hints ? "checked" : ""} ${d}><span>${c.hints ? T("włączone") : T("wyłączone")}</span></label>`),
     grp(T("finał"), T("Punkty w ostatniej rundzie są mnożone."), seg("final_x", [[1, "x1"], [2, "x2"], [3, "x3"]], c.final_x, dis)),
   ].join("");
+  if (S.kind === "topmaker") {
+    const stepper = grp(T("rundy"), T("Ile rund zagracie. W każdej nowe zadanie."),
+      `<div class="stepper small" role="group" aria-label="${T("Liczba rund")}"><button type="button" id="rminus" ${d} aria-label="${T("mniej rund")}">-</button><span class="n">${plRounds(S.rounds)}</span><button type="button" id="rplus" ${d} aria-label="${T("więcej rund")}">+</button></div>`);
+    const time = grp(T("czas na topkę"), T("Można w tym czasie wyjść z aplikacji i szukać w internecie. Bez limitu: gospodarz sam przechodzi do oceniania."),
+      seg("tm_time", [[180, T("3 min")], [300, T("5 min")], [600, T("10 min")], [-1, T("bez limitu")]], c.tm_time ?? 300, dis));
+    const slots = grp(T("miejsca w topce"), T("Ile tytułów wpisuje każdy gracz."),
+      seg("tm_n", [3, 5, 7, 10].map(n => [n, String(n)]), c.tm_n || 5, dis));
+    return `<div class="panel setup filmrun-setup" id="setup">
+      <div class="setup-head"><h3 style="font-size:30px">Topmaker</h3>${host ? "" : `<span class="tag">${T("ustawia gospodarz")}</span>`}</div>
+      <p class="filmrun-sub">${T("Ułóż topkę i oceń cudze")}</p>
+      <ol class="fr-rules">
+        <li>${T("Wszyscy dostają to samo zadanie, np. najlepsze filmy 2020 roku. Gospodarz może je zmienić, zanim ktoś wyśle topkę.")}</li>
+        <li>${T("Wpisujecie tytuły od najlepszego do najgorszego. Szkic zapisuje się sam, więc spokojnie można wyjść z aplikacji, poszukać w internecie i wrócić.")}</li>
+        <li>${T("Gdy czas minie albo wszyscy wyślą topki, pokazujemy je anonimowo. Każdy daje od 1 do 5 gwiazdek cudzym topkom, swojej nie ocenia.")}</li>
+        <li>${T("Punkty: średnia gwiazdek x 100, a topka z najwyższą średnią dostaje jeszcze 300. Autorzy wychodzą na jaw dopiero w wynikach rundy.")}</li>
+      </ol>
+      <div class="sgrid">${stepper}${time}${slots}</div>
+    </div>`;
+  }
   if (S.kind === "most") {
     const roundsOnly = grp(T("rundy"), T("Ile rund zagracie. W każdej nowa para aktorów."),
       `<div class="stepper small" role="group" aria-label="${T("Liczba rund")}"><button type="button" id="rminus" ${d} aria-label="${T("mniej rund")}">-</button><span class="n">${plRounds(S.rounds)}</span><button type="button" id="rplus" ${d} aria-label="${T("więcej rund")}">+</button></div>`);
@@ -538,7 +587,7 @@ function settingsPanel() {
 }
 
 function renderLobby(v) {
-  if (isHost() && applySaved()) return;
+  if (isHost() && S.kind !== "topmaker" && applySaved()) return;
   const link = `${location.origin}/r/${S.code}`;
   v.innerHTML = `<div class="lobby">
     <div class="panel">
@@ -593,7 +642,7 @@ function feedText(f) {
   if (f.text) return f.text;
   return T({join:"{name} dołącza", guess:"{name} zgaduje (+{pts})", leave:"{name} wychodzi", bid:"{name} licytuje: {pts}",
     bidwin:"{name} wygrywa licytację: {pts}", answered:"{name} odpowiada", claim:"{name}: Mam!", wrong:"{name}: pudło",
-    pass:"{name} pasuje", reroll:"{name} losuje nową parę aktorów", bomb:"{name} trzyma bombę", bombpass:"{name} zalicza",
+    pass:"{name} pasuje", reroll:"{name} losuje nową parę aktorów", tmtask:"{name} zmienia zadanie", bomb:"{name} trzyma bombę", bombpass:"{name} zalicza",
     boom:"{name}: bomba wybuchła", buzz:"{name}: buzz!",
     bombcheck:"{name} sprawdza odpowiedź", bombresume:"{name} wznawia lont"}[f.k] || "{name}", {name:f.name, pts:f.pts});
 }
@@ -614,6 +663,11 @@ function cmpCol(title, items, marks, year) {
 }
 function hostDock() {
   if (!isHost() || S.phase !== "round" || S.mode === "most") return "";
+  if (S.mode === "topmaker") {
+    return `<div class="hostbar">${S.sub === "write"
+      ? `<button type="button" class="pill ghost big" id="adv">${T("przejdź do oceniania")}</button>`
+      : `<button type="button" class="pill orange big" id="endround">${T("zakończ ocenianie")}</button>`}</div>`;
+  }
   const bits = [];
   if (S.can_advance && S.mode === "kadry") bits.push(`<button type="button" class="pill ghost big" id="adv">${T("kolejny kadr")}</button>`);
   else if (S.can_advance && S.mode === "aktorzy") bits.push(`<button type="button" class="pill ghost big" id="adv">${T("kolejna osoba")}</button>`);
@@ -699,6 +753,8 @@ function renderRound(v, keepInput) {
       : `<button class="pill orange big" id="osend" style="width:100%">${T("zatwierdzam topkę")}</button>`;
   } else if (mode === "most") {
     [stage, input] = renderMost(m);
+  } else if (mode === "topmaker") {
+    [stage, input] = renderTopmaker(m);
   } else if (mode === "rok") {
     stage = `<div class="stage textstage yearstage">${S.img ? `<img class="thumb" src="${S.img}" alt="">` : ""}<span class="lvl">${T("który rok?")}</span><span class="clock" id="clock"></span>
       <h2 class="ytitle">${showTitle(S.movie)}</h2></div>${bar()}`;
@@ -743,6 +799,7 @@ function renderRound(v, keepInput) {
     if (mode === "top") wireTopDrag();
   }
   if (mode === "most") wireMost();
+  if (mode === "topmaker") wireTopmaker();
   if ($("#claim")) $("#claim").onclick = () => guessAct({claim: true});
   if ($("#peek")) $("#peek").onclick = () => { if (confirm(T("Zobaczysz odpowiedź i nie zdobędziesz punktów w tej rundzie. Na pewno?"))) guessAct({peek: true}); };
   v.querySelectorAll("[data-j]").forEach(b => b.onclick = () => guessAct({judge: b.dataset.j, verdict: b.dataset.v === "1"}));
@@ -1116,7 +1173,7 @@ function updateClock(force) {
     if (S.mode === "hotbuzz") buzzFrame(); else bombFrame();
     return;
   }
-  if (S.mode === "most" || (S.mode === "licytacja" && !auctionTick)) {
+  if (S.mode === "most" || (S.mode === "topmaker" && S.sub === "rate") || (S.mode === "licytacja" && !auctionTick)) {
     if (c) c.textContent = "";
     if (hc) hc.textContent = "";
     return;
@@ -1512,6 +1569,177 @@ async function loadMostOptions() {
   }
 }
 
+
+/* ---------------- Topmaker ---------------- */
+const TM = {sending: false, timer: 0, lastSent: "", pending: {}, tasks: null};
+const TM_CATS = {year: "rok", decade: "dekady", range: "zakresy lat", animated: "animacje", horror: "horrory", genre: "gatunki", actor: "aktorzy", director: "reżyserzy", misc: "inne"};
+const tmKey = () => `kadr_tm_${CODE}_${S.round}_${S.rerolls || 0}`;
+function tmLocal() {
+  try { const v = JSON.parse(localStorage.getItem(tmKey()) || "null"); return Array.isArray(v) ? v : null; } catch { return null; }
+}
+const tmValues = () => [...document.querySelectorAll(".tmslot")].map(i => i.value);
+function tmFlush() {
+  clearTimeout(TM.timer); TM.timer = 0;
+  if (!S || S.phase !== "round" || S.mode !== "topmaker" || S.sub !== "write" || (S.mine && S.mine.submitted)) return;
+  const vals = tmValues();
+  if (!vals.length) return;
+  const js = JSON.stringify(vals);
+  if (js === TM.lastSent) return;
+  TM.lastSent = js;
+  roomCall("guess", {draft: vals}).catch(() => { TM.lastSent = ""; });
+}
+const tmLetter = i => String.fromCharCode(65 + (i % 26));
+const tmItems = items => `<ol class="tmitems">${(items || []).map(x => `<li><span class="ot">${esc(x)}</span></li>`).join("")}</ol>`;
+
+function renderTopmaker(m) {
+  const taskHtml = `<h2 class="tmtask">${esc(S.task.text)}</h2>`;
+  if (S.sub === "write") {
+    const sent = S.mine.submitted;
+    const local = !sent && tmLocal();
+    const vals = sent ? S.mine.top : (local && local.length ? local : S.mine.draft);
+    TM.lastSent = JSON.stringify(S.mine.draft || []);
+    const rows = Array.from({length: S.n}, (_, i) => `<li><span class="tpos">${i + 1}</span>
+      <input class="input tmslot" data-i="${i}" maxlength="60" value="${esc(vals[i] || "")}" ${sent ? "readonly" : ""} placeholder="${i === 0 ? T("najlepszy film") : i === S.n - 1 ? T("najgorszy z najlepszych") : T("kolejny tytuł")}"
+        enterkeyhint="${i < S.n - 1 ? "next" : "done"}" autocomplete="off" autocapitalize="sentences" autocorrect="off" spellcheck="false" aria-label="${T("Miejsce {n} w topce", {n: i + 1})}"></li>`).join("");
+    const stage = `<div class="stage textstage tmstage tmwrite"><span class="lvl">${T("twoja topka · od najlepszego do najgorszego")}</span><span class="clock" id="clock"></span>
+      ${taskHtml}
+      <p class="muted small-note tmhint">${sent ? T("Topka wysłana. Możesz ją poprawić, dopóki trwa pisanie.") : T("Możesz wyjść z aplikacji i poszukać w internecie. Szkic zapisuje się sam.")}</p>
+      <ol class="tmslots">${rows}</ol>
+      <p class="tmstatus" id="tmstatus" aria-live="polite"></p>
+      ${S.can_change ? `<details class="tmchange" id="tmchange"><summary>${T("zmień zadanie")}</summary>
+        <div class="tmchange-body">
+          <button type="button" class="pill ghost" id="tmreroll">${T("wylosuj inne")}</button>
+          <div class="tmpick"><select class="input sel" id="tmsel" aria-label="${T("zadanie z listy")}"><option value="">${T("wybierz z listy...")}</option></select><button type="button" class="pill" id="tmpickgo">${T("ustaw")}</button></div>
+          <div class="tmpick"><input class="input" id="tmcustom" maxlength="90" placeholder="${T("albo własne zadanie")}" enterkeyhint="done"><button type="button" class="pill" id="tmcustomgo">${T("ustaw")}</button></div>
+          <p class="muted small-note">${T("Zadanie można zmienić, dopóki nikt nie wysłał topki. Czas liczy się od nowa.")}</p>
+        </div></details>` : ""}</div>${bar()}`;
+    const input = sent
+      ? `${waitBox(T("Topka wysłana, czekamy na resztę"))}<button type="button" class="pill ghost" id="tmedit" style="width:100%;margin-top:8px">${T("popraw topkę")}</button>`
+      : `<button type="button" class="pill orange big" id="tmsend" style="width:100%">${T("gotowe, wysyłam topkę")}</button>`;
+    return [stage, input];
+  }
+  const cards = S.tops.map(x => tmCard(x)).join("");
+  const stage = `<div class="stage textstage tmstage tmrate"><span class="lvl">${T("oceń topki")}</span>
+    ${taskHtml}
+    <p class="muted small-note tmhint">${T("Daj od 1 do 5 gwiazdek każdej cudzej topce. Autorów poznacie w wynikach rundy.")}</p>
+    <div class="tmcols">${cards}</div>
+    <p class="tmstatus" id="tmstatus" aria-live="polite"></p></div>`;
+  return [stage, `<div id="tmdock"></div>`];
+}
+function tmCard(x) {
+  const stars = x.mine ? `<p class="tmmine muted">${T("To twoja topka. Swojej nie oceniasz.")}</p>`
+    : `<div class="tmstars" role="group" aria-label="${T("Oceń topkę {l}", {l: tmLetter(x.idx)})}">${[1,2,3,4,5].map(v =>
+      `<button type="button" class="tmstar ${v <= (x.stars || 0) ? "on" : ""}" data-idx="${x.idx}" data-v="${v}" aria-label="${T("{n} z 5 gwiazdek", {n: v})}" aria-pressed="${v === x.stars}">${STAR_SVG}</button>`).join("")}</div>`;
+  return `<article class="tmcard ${x.mine ? "mine" : ""}" data-idx="${x.idx}"><header><b>${T("Topka {l}", {l: tmLetter(x.idx)})}</b>${x.mine ? `<span class="tag">${T("twoja")}</span>` : ""}</header>${tmItems(x.items)}${stars}</article>`;
+}
+function tmRatedCount() { return S.tops.filter(x => !x.mine && (TM.pending[x.idx] ?? x.stars)).length; }
+function tmPatch() {
+  const st = $("#tmstatus");
+  if (S.sub === "write") {
+    if (!S.can_change) $("#tmchange")?.remove();     // ktoś wysłał topkę: zadania już nie zmieniamy, bez przerysowania pól
+    if (st) {
+      const n = (S.submitted || []).length, all = S.players.length;
+      st.textContent = n ? T("Wysłali topki: {list} ({n}/{all})", {list: S.submitted.join(", "), n, all}) : T("Nikt jeszcze nie wysłał topki. Wysłało 0/{all}.", {all});
+    }
+    return;
+  }
+  const need = S.tops.filter(x => !x.mine).length;
+  if (st) st.textContent = T("Ocenione przez Ciebie: {n}/{need}. Skończyli oceniać: {done}/{all}.", {n: tmRatedCount(), need, done: (S.rated || []).length, all: S.players.length});
+  document.querySelectorAll(".tmstars").forEach(g => {
+    const idx = +g.closest(".tmcard").dataset.idx, top = S.tops.find(x => x.idx === idx);
+    if (!top) return;
+    if (TM.pending[idx] !== undefined && TM.pending[idx] === top.stars) delete TM.pending[idx];
+    const cur = TM.pending[idx] ?? top.stars ?? 0;
+    g.querySelectorAll(".tmstar").forEach(b => { const on = +b.dataset.v <= cur; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(+b.dataset.v === cur)); });
+  });
+  const dock = $("#tmdock");
+  if (dock) {
+    const html = S.my_done ? waitBox(T("Wszystko ocenione"), T("Czekamy, aż skończą pozostali. Możesz jeszcze zmienić gwiazdki."))
+      : waitBox(T("Oceń wszystkie cudze topki"), T("Zostało: {n}", {n: need - tmRatedCount()}));
+    if (dock.dataset.h !== html) { dock.dataset.h = html; dock.innerHTML = html; }
+  }
+}
+async function tmSend() {
+  const btn = $("#tmsend");
+  if (TM.sending) return;
+  const vals = tmValues();
+  if (!vals.some(x => x.trim())) return toast(T("Wpisz przynajmniej jeden tytuł"));
+  TM.sending = true; if (btn) { btn.disabled = true; btn.textContent = T("Wysyłam..."); }
+  try {
+    const r = await roomCall("guess", {submit: vals});
+    if (!WS_MODE) { lastKey = ""; poll(); }
+    if (r && r.reason === "late") { toast(T("Za późno na tę odpowiedź")); refreshState(); }
+    else if (r && r.reason === "empty") toast(T("Wpisz przynajmniej jeden tytuł"));
+    else if (r && r.ok) { try { localStorage.removeItem(tmKey()); } catch {} }
+  } catch (e) { toast(e.message); }
+  finally { TM.sending = false; const b = $("#tmsend"); if (b) { b.disabled = false; b.textContent = T("gotowe, wysyłam topkę"); } }
+}
+function wireTopmaker() {
+  tmPatch();
+  if (S.sub === "write") {
+    const slots = [...document.querySelectorAll(".tmslot")];
+    slots.forEach((inp, i) => {
+      inp.oninput = () => {
+        try { localStorage.setItem(tmKey(), JSON.stringify(tmValues())); } catch {}
+        clearTimeout(TM.timer); TM.timer = setTimeout(tmFlush, 700);
+      };
+      inp.onblur = () => tmFlush();
+      inp.onkeydown = e => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        if (slots[i + 1]) slots[i + 1].focus(); else inp.blur();
+      };
+      inp.onfocus = () => setTimeout(() => inp.scrollIntoView({block: "center", behavior: "smooth"}), 300);
+    });
+    // szkic z localStorage (np. po powrocie do aplikacji) trafia od razu na serwer, żeby zdążył się zapisać
+    if (!(S.mine && S.mine.submitted) && JSON.stringify(tmValues()) !== TM.lastSent) tmFlush();
+    if ($("#tmsend")) $("#tmsend").onclick = tmSend;
+    if ($("#tmedit")) $("#tmedit").onclick = () => guessAct({edit: true});
+    if ($("#tmchange")) {
+      const box = $("#tmchange");
+      box.ontoggle = async () => {
+        if (!box.open) return;
+        if (!TM.tasks) { try { TM.tasks = await api("/api/topmaker/tasks"); } catch (e) { toast(e.message); return; } }
+        const sel = $("#tmsel");
+        if (!sel || sel.options.length > 1) return;
+        const groups = {};
+        for (const t of TM.tasks) (groups[t.cat] = groups[t.cat] || []).push(t);
+        sel.insertAdjacentHTML("beforeend", Object.entries(groups).map(([cat, list]) =>
+          `<optgroup label="${esc(T(TM_CATS[cat] || cat))}">${list.map(t => `<option value="${esc(t.id)}">${esc(LANG === "en" ? t.en : t.pl)}</option>`).join("")}</optgroup>`).join(""));
+      };
+      $("#tmreroll").onclick = () => guessAct({reroll: true});
+      $("#tmpickgo").onclick = () => { const v = $("#tmsel").value; if (v) guessAct({pick: v}); };
+      const custom = () => { const v = $("#tmcustom").value.trim(); if (v) guessAct({custom: v}); };
+      $("#tmcustomgo").onclick = custom;
+      $("#tmcustom").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); custom(); } };
+    }
+    return;
+  }
+  document.querySelectorAll(".tmstar").forEach(b => b.onclick = async () => {
+    const idx = +b.dataset.idx, v = +b.dataset.v;
+    TM.pending[idx] = v; tmPatch();
+    try { await roomCall("guess", {rate: {idx, stars: v}}); }
+    catch (e) { delete TM.pending[idx]; tmPatch(); toast(e.message); }
+  });
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) tmFlush(); });
+window.addEventListener("pagehide", () => tmFlush());
+
+function renderTopmakerReveal(a) {
+  const tops = a.tops || [];
+  const num = x => x.votes ? String(x.avg).replace(".", LANG === "en" ? "." : ",") : "-";
+  const head = !tops.length ? T("Nikt nie wysłał topki.")
+    : !a.winners.length ? T("Nikt nie dostał ocen.")
+    : a.winners.length === 1 ? T("Rundę wygrywa {name}.", {name: esc(a.winners[0])})
+    : T("Remis: {list}.", {list: a.winners.map(esc).join(", ")});
+  return `<h2 class="tmtask">${esc(a.task.text)}</h2><p class="muted">${head}</p>
+    <div class="tmcols tmresults">${tops.map((x, i) => `<article class="tmcard ${x.winner ? "win" : ""}">
+      <header><b>${esc(x.name)}</b>${x.winner ? `<span class="tag win">${T("wygrywa")}</span>` : ""}</header>
+      ${tmItems(x.items)}
+      <div class="tmscore"><span class="tmavg">${num(x)}</span><span class="tmstarsum">${STAR_SVG}</span><span class="muted">${T("suma {sum}, głosów: {n}", {sum: x.sum, n: x.votes})}</span><span class="tmpts">+${x.points}</span></div>
+      ${x.stars.length ? `<p class="muted small-note tmgave">${x.stars.map(([n, v]) => `${esc(n)} ${v}`).join(" · ")}</p>` : ""}</article>`).join("")}</div>`;
+}
+
 function renderMostReveal(a) {
   const rows = a.results || a.paths || [];
   return `<h2>Filmrun</h2>
@@ -1547,6 +1775,7 @@ function renderReveal(v) {
   else if (mode === "aktorzy") body = titleBlock + `<ol class="castlist done">${a.cast.map(n => actorLi(n, true)).join("")}</ol>`;
   else if (mode === "top") body = renderTopReveal(a);
   else if (mode === "most") body = renderMostReveal(a);
+  else if (mode === "topmaker") body = renderTopmakerReveal(a);
   else if (mode === "rok") body = `<h2>${showTitle(a)}</h2><div class="year big">${a.year}</div>
     <ul class="guesses">${a.guesses.map(g => `<li><b>${esc(g.name)}</b><span>${g.year}</span><span class="d">${g.year === a.year ? T("dokładnie") : T("{d} lat różnicy", {d: Math.abs(g.year - a.year)})}</span><span class="sc">+${g.points}</span></li>`).join("") || `<li class="miss">${T("Nikt nie odpowiedział.")}</li>`}</ul>`;
   else if (mode === "kolejnosc") {

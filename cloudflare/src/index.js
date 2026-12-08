@@ -4,6 +4,7 @@ import { errText } from "./i18n.js";
 import { frontendBody, frontendResponse } from "./frontend.js";
 import { handleAdmin, ApiError as AdminApiError, loadMergedPack, contentOp, isBasePack } from "./admin_api.js";
 import { contentStub } from "./content.js";
+import { TOPMAKER_TASKS } from "./topmaker_tasks.js";
 import { tmdbPersonMovies, tmdbMovieCast, tmdbPersonDetail, localGraph, extLinks } from "./most.js";
 export { Room } from "./room.js";
 export { Content } from "./content.js";
@@ -193,6 +194,7 @@ async function gameApi(req, env, path, url) {
     }
     return json(out);
   }
+  if (req.method === "GET" && path === "/api/topmaker/tasks") return json(TOPMAKER_TASKS);
   if (req.method === "GET" && path === "/api/most/status")
     return json({ tmdb: !!env.TMDB_API_KEY, ok: true });
   let mm = path.match(/^\/api\/most\/(person|movie)\/(\d+)(?:\/(movies|cast))?$/);
@@ -262,7 +264,7 @@ async function gameApi(req, env, path, url) {
       const code = newCode();
       const out = await roomStub(env, code).create(
         code, kind === "pack" ? parseInt(d.pack_id, 10) : kind,
-        parseInt(d.rounds, 10) || (kind === "most" ? 3 : 10),
+        parseInt(d.rounds, 10) || (kind === "most" ? 3 : kind === "topmaker" ? 2 : 10),
         d.modes || null, d.name, d.settings || null,
         { kind, pack_ids: d.pack_ids || d.packs || [] },
       );

@@ -4,7 +4,7 @@ Sprawdza: (1) zoom jest płynny (pętla rAF, brak skoków wstecz, także gdy now
 (2) przerysowanie nie podmienia obrazu zoomu, (3) podwójny Enter wysyła jedną odpowiedź, a w trakcie czeka "Wysyłam...",
 (4) w licytacji punkty ma tylko odpowiadający. Bez playwright/Chrome test się pomija (SKIP).
 """
-import hashlib, json, os, shutil, socket, sqlite3, subprocess, sys, tempfile, time, urllib.request
+import hashlib, json, os, re, shutil, socket, sqlite3, subprocess, sys, tempfile, time, urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -180,6 +180,95 @@ try:
             page.wait_for_selector(".reveal, .board, #board", timeout=8000)
             page.wait_for_timeout(500)
             shot(page, f"licytacja-{'sukces' if verdict else 'porazka'}.png")
+            ctx.close()
+        EMOJI = "[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B50\u2B06\u2705\u274C]"
+        for label, ctxargs in (("desktop", {"viewport": {"width": 1280, "height": 800}}),
+                               ("mobile", {"viewport": {"width": 390, "height": 780}, "device_scale_factor": 2, "is_mobile": True, "has_touch": True})):
+            print(f"Topmaker: {label}")
+            ctx = browser.new_context(locale="pl-PL", **ctxargs)
+            home = ctx.new_page()
+            home.goto(BASE + "/")
+            home.wait_for_selector("#topmaker .filmrun-copy h2", timeout=8000)
+            check("Topmaker" in home.text_content("#topmaker") and home.query_selector("#filmrun-home #most") is not None, f"{label}: pod pakietami są dwa osobne boksy: Filmrun i Topmaker")
+            check(home.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), f"{label}: strona główna bez poziomego przewijania")
+            home.locator("#topmaker").scroll_into_view_if_needed()
+            shot(home, f"strona-glowna-{label}.png")
+            ctx.close()
+            hostd = api("/api/rooms", {"kind": "topmaker", "pack_id": "topmaker", "rounds": 2, "name": "Ala"})
+            code = hostd["code"]
+            people = {hostd["pid"]: hostd}
+            bob = api(f"/api/rooms/{code}/join", {"name": "Bob"}); people[bob["pid"]] = bob
+            cat = api(f"/api/rooms/{code}/join", {"name": "Cyp"}); people[cat["pid"]] = cat
+            get = lambda who=hostd: api(f"/api/rooms/{code}?pid={who['pid']}&token={who['token']}")
+            act = lambda who, **kw: api(f"/api/rooms/{code}/guess", {"pid": who["pid"], "token": who["token"], **kw})
+            call(code, hostd, "setup", settings={"tm_time": 300, "tm_n": 5}, rounds=2)
+            ctx, page = open_player(browser, ctxargs, code, hostd)
+            page.wait_for_selector("#setup .fr-rules", timeout=8000)
+            check("Topmaker" in page.text_content("#setup") and page.query_selector("[data-set=tm_time]") is not None, f"{label}: lobby Topmaker z ustawieniami czasu i miejsc")
+            page.click("[data-set=tm_n][data-v='5']")
+            shot(page, f"lobby-{label}.png")
+            call(code, hostd, "start")
+            page.wait_for_selector(".tmslot", timeout=8000)
+            check(page.locator(".tmslot").count() == 5, f"{label}: pięć pól na tytuły")
+            task = page.text_content(".tmtask")
+            import topmaker_tasks
+            check(bool(task) and task == topmaker_tasks.BY_ID[get()["task"]["id"]]["pl"], f"{label}: wszyscy widzą to samo zadanie: {task}")
+            titles = ["Heat", "Se7en", "Zodiac", "Fight Club", "Gone Girl"]
+            for i, ttl in enumerate(titles[:3]):
+                page.fill(f".tmslot[data-i='{i}']", ttl)
+            page.wait_for_timeout(1200)
+            check(get()["mine"]["draft"][:3] == titles[:3], f"{label}: szkic sam zapisuje się na serwerze (bez klikania)")
+            page.reload(); page.wait_for_selector(".tmslot", timeout=8000)
+            check([page.input_value(f".tmslot[data-i='{i}']") for i in range(3)] == titles[:3], f"{label}: po wyjściu z aplikacji i powrocie wpisy zostają")
+            page.evaluate("Object.keys(localStorage).filter(k => k.startsWith('kadr_tm_')).forEach(k => localStorage.removeItem(k))")
+            page.reload(); page.wait_for_selector(".tmslot", timeout=8000)
+            check([page.input_value(f".tmslot[data-i='{i}']") for i in range(3)] == titles[:3], f"{label}: bez localStorage szkic wraca z serwera")
+            page.fill(".tmslot[data-i='3']", titles[3]); page.fill(".tmslot[data-i='4']", titles[4])
+            # cudze wysłanie nie przerysowuje widoku pod palcami (wpisany tekst i fokus zostają)
+            page.focus(".tmslot[data-i='4']")
+            page.evaluate("window.__m = document.querySelectorAll('.tmslot')[4]")
+            av0 = page.evaluate("document.activeElement.tagName + ':' + document.activeElement.dataset.i")
+            act(bob, submit=["Alien", "Aliens", "Prometheus"])
+            page.wait_for_timeout(1500)
+            same = page.evaluate("window.__m === document.querySelectorAll('.tmslot')[4]")
+            av = page.evaluate("document.activeElement.tagName + ':' + document.activeElement.dataset.i")
+            check(page.input_value(".tmslot[data-i='4']") == titles[4] and same and av.endswith(":4"), f"{label}: wysłanie przez innego gracza nie wyrzuca wpisu ani fokusu ({av0} -> {av})")
+            check("Bob" in page.text_content("#tmstatus"), f"{label}: widać, kto już wysłał ({page.text_content('#tmstatus')})")
+            check(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), f"{label}: pisanie bez poziomego przewijania")
+            check(page.evaluate("[...document.querySelectorAll('.tmslot')].every(i => { const r = i.getBoundingClientRect(); return r.right <= window.innerWidth && r.width > 150; })"), f"{label}: wszystkie pola mieszczą się w szerokości ekranu")
+            shot(page, f"pisanie-{label}.png")
+            page.click("#tmsend")
+            page.wait_for_selector("#tmedit", timeout=8000)
+            check(get()["mine"]["submitted"] and get()["mine"]["top"] == titles, f"{label}: topka wysłana przyciskiem")
+            act(cat, submit=["Tenet", "Memento"])
+            page.wait_for_selector(".tmstar", timeout=8000)
+            st = get()
+            check(st["sub"] == "rate" and len(st["tops"]) == 3, f"{label}: wszyscy wysłali: od razu ocenianie, 3 anonimowe topki")
+            cards = page.evaluate("[...document.querySelectorAll('.tmcard')].map(c => { const r = c.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; })")
+            check(len(cards) == 3 and (len({c[1] for c in cards}) == 1 if label == "desktop" else len({c[0] for c in cards}) == 1 and len({c[1] for c in cards}) == 3),
+                  f"{label}: topki " + ("obok siebie" if label == "desktop" else "jedna pod drugą"))
+            check(page.locator(".tmcard.mine .tmstar").count() == 0 and page.locator(".tmcard.mine").count() == 1, f"{label}: własnej topki nie da się ocenić")
+            check(not any(a in page.text_content("#view") for a in ("Bob", "Cyp")) or "Wysłali" not in page.text_content("#view"), f"{label}: autorzy ukryci w ocenianiu")
+            check(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), f"{label}: ocenianie bez poziomego przewijania")
+            others = page.locator(".tmcard:not(.mine)")
+            others.nth(0).locator(".tmstar").nth(4).click()
+            others.nth(1).locator(".tmstar").nth(2).click()
+            page.wait_for_timeout(600)
+            mine_stars = sorted(x["stars"] for x in get()["tops"] if not x["mine"])
+            check(mine_stars == [3, 5] and get()["my_done"], f"{label}: gwiazdki zapisane na serwerze ({mine_stars})")
+            check(page.locator(".tmcard:not(.mine) .tmstar.on").count() == 8, f"{label}: zapalone gwiazdki zgadzają się (5 + 3)")
+            shot(page, f"ocenianie-{label}.png")
+            for who in (bob, cat):
+                for x in get(who)["tops"]:
+                    if not x["mine"]:
+                        act(who, rate={"idx": x["idx"], "stars": 4})
+            page.wait_for_selector(".tmresults", timeout=8000)
+            st = get()
+            check(st["phase"] == "reveal" and st["untimed"], f"{label}: wszyscy ocenili: wyniki czekają na gospodarza")
+            check(page.locator(".tmresults .tmcard").count() == 3 and page.locator(".tmresults .tmcard.win").count() >= 1, f"{label}: wyniki: trzy topki z autorami i zwycięzcą")
+            check(page.is_visible("#nx"), f"{label}: gospodarz ma przycisk dalej")
+            shot(page, f"wyniki-{label}.png")
+            check(re.search(EMOJI, page.text_content("body") or "") is None, f"{label}: w interfejsie nie ma emoji")
             ctx.close()
         browser.close()
     sha1 = hashlib.sha256(orig.read_bytes()).hexdigest()

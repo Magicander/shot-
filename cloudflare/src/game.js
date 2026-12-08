@@ -1,9 +1,10 @@
 // game.js - port silnika gry z rooms.py (te same zasady i punktacja). Stan to zwykły obiekt JSON,
 // więc Durable Object może go zapisać w swoim SQLite i odtworzyć po hibernacji.
+import { TOPMAKER_TASKS } from "./topmaker_tasks.js";
 
 export const STAGE_SECONDS = 15;
 export const REVEAL_SECONDS = 9;
-export const MANUAL_REVEAL = ["top", "kolejnosc", "licytacja", "bomba", "hotbuzz"];   // wyniki tych trybów zawsze czekają na gospodarza
+export const MANUAL_REVEAL = ["top", "kolejnosc", "licytacja", "bomba", "hotbuzz", "topmaker"];   // wyniki tych trybów zawsze czekają na gospodarza
 export const STAGE_POINTS = [1000, 600, 300];
 export const FIRST_BONUS = 100;
 export const MAX_PLAYERS = 16;
@@ -12,6 +13,10 @@ export const TOP_N = 5;
 export const TOP_N_MIN = 3, TOP_N_MAX = 8;
 export const TOP_OWN = 45, TOP_GUESS = 45, MOST_TIME = 90;
 export const LIC_BID_CAP = 30;
+// Topmaker: ułóż topkę do zadania, potem oceń cudze gwiazdkami (gra osobna, jak Filmrun)
+export const STANDALONE = ["most", "topmaker"];
+export const TM_N = 5, TM_N_MIN = 3, TM_N_MAX = 10, TM_TIME = 300;
+export const TM_WIN_BONUS = 300, TM_ITEM_LEN = 60;
 export const MODES = ["kadry", "zoom", "licytacja", "rok", "kolejnosc", "plakat", "aktorzy", "top", "bomba", "hotbuzz"];
 // Bomba: ukryty, losowy lont (s); Hot buzz: muzyka + buzzer (jak w rooms.py)
 export function exampleLabel(a) {
@@ -105,7 +110,22 @@ export function normSettings(d) {
     bomb_fuse: Object.prototype.hasOwnProperty.call(BOMB_FUSE, d.bomb_fuse) ? d.bomb_fuse : "normal",
     buzz_answer: toInt(d.buzz_answer, 4, 20, 8),
     bomb_check: d.bomb_check !== false,
+    tm_time: phaseLimit(d.tm_time, 60, 1800, TM_TIME),
+    tm_n: toInt(d.tm_n, TM_N_MIN, TM_N_MAX, TM_N),
   };
+}
+
+// wpisy topki: bez nadmiarowych spacji, max n; pusty wpis i powtórka odpadają (szkic: keepEmpty zostawia puste pola)
+export function tmClean(raw, n, keepEmpty = false) {
+  const items = (Array.isArray(raw) ? raw : []).slice(0, 50)
+    .map(x => (typeof x === "string" ? x : "").replace(/\s+/g, " ").trim().slice(0, TM_ITEM_LEN));
+  if (keepEmpty) { const out = items.slice(0, n); while (out.length < n) out.push(""); return out; }
+  const out = [], seen = new Set();
+  for (const x of items) {
+    const key = normTitle(x);
+    if (x && !seen.has(key)) { seen.add(key); out.push(x); }
+  }
+  return out.slice(0, n);
 }
 
 export function topNeed(cfg) {
@@ -478,7 +498,7 @@ export function newRoom(code, data, rounds, kind = "pack") {
   const avail = data.avail || {};
   return {
     code, pack: data.pack, avail, kind,
-    modes: kind === "most" ? ["most"] : MODES.filter(k => avail[k] && avail[k].ok),
+    modes: STANDALONE.includes(kind) ? [kind] : MODES.filter(k => avail[k] && avail[k].ok),
     rounds: Math.max(1, Math.min(parseInt(rounds || 10, 10) || 10, MAX_ROUNDS)),
     cfg: normSettings({}),
     players: {}, order: [], host: null, phase: "lobby", round: 0, plan: [], task: null, t0: 0, feed: [],
@@ -548,7 +568,7 @@ export class Game {
     if (rounds != null) r.rounds = toInt(rounds, 1, MAX_ROUNDS, r.rounds);
     if (settings != null) {
       r.cfg = normSettings(settings);
-      if (r.kind !== "most") {
+      if (!STANDALONE.includes(r.kind)) {
         r.avail = availability(r.pack, this.movies, r.cfg);
         if (r.modes && r.modes.length)
           r.modes = r.modes.filter(k => r.avail[k] && r.avail[k].ok).length
@@ -580,6 +600,7 @@ export class Game {
   timing(t) {
     const c = this.cfg, mode = t.mode;
     if (mode === "licytacja") return [c.lic_answer, c.lic_bid];
+    if (mode === "topmaker") return [c.tm_time === -1 ? null : c.tm_time, null];
     if (mode === "most" || mode === "bomba" || mode === "hotbuzz") return [null, null];
     if (mode === "top") {
       const own = c.top_own, guess = c.top_guess;
@@ -600,7 +621,7 @@ export class Game {
 
   start(opts = {}) {
     const r = this.r;
-    if (r.kind !== "most" && !r.modes.length) throw new GameError(400, "no modes");
+    if (!STANDALONE.includes(r.kind) && !r.modes.length) throw new GameError(400, "no modes");
     if (r.kind === "most") {
       if (opts.pairs) r.mostPairs = opts.pairs.slice();
       if (opts.pair) r.mostPair = opts.pair;
@@ -609,12 +630,13 @@ export class Game {
         throw new GameError(400, "Nie udało się dobrać pary aktorów w Filmrun");
     }
     const used = new Set(); r.plan = [];
-    const modes = r.kind === "most" ? Array.from({ length: r.rounds }, () => "most") : this.planModes();
+    const modes = STANDALONE.includes(r.kind) ? Array.from({ length: r.rounds }, () => r.kind) : this.planModes();
     for (const mode of modes) {
       const t = this.makeTask(mode, used);
       if (t) {
         [t.dur, t.step] = this.timing(t);
         if (mode === "top") { t.own_dur = t.dur; t.guess_dur = t.step; t.dur = t.own_dur; }
+        else if (mode === "topmaker") t.write_dur = t.dur;
         r.plan.push(t);
       }
     }
@@ -653,6 +675,12 @@ export class Game {
       const n = topNeed(this.cfg);
       if (ms.length < n) return null;
       return { mode, items: sample(ms, n), sub: "own", own: {}, guess: {}, targets: {} };
+    }
+    if (mode === "topmaker") {
+      const fresh = TOPMAKER_TASKS.filter(x => !used.has("tm:" + x.id));
+      const task = choice(fresh.length ? fresh : TOPMAKER_TASKS);
+      used.add("tm:" + task.id);
+      return { mode, task, n: this.cfg.tm_n, sub: "write", drafts: {}, tops: {}, order: [], votes: {}, result: null };
     }
     if (mode === "most") {
       const pair = (this.r.mostPairs && this.r.mostPairs.length) ? this.r.mostPairs.shift() : this.r.mostPair;
@@ -710,6 +738,9 @@ export class Game {
     } else if (t.mode === "top") {
       Object.assign(t, { sub: "own", own: t.own || {}, guess: {}, targets: {} });
       t.dur = t.own_dur !== undefined ? t.own_dur : this.cfg.top_own;
+    } else if (t.mode === "topmaker") {
+      Object.assign(t, { sub: "write", drafts: {}, tops: {}, order: [], votes: {}, result: null, n: this.cfg.tm_n });
+      t.dur = t.write_dur !== undefined ? t.write_dur : (this.cfg.tm_time === -1 ? null : this.cfg.tm_time);
     } else if (t.mode === "most") {
       t.started = t.started || {};
       t.stopped = t.stopped || {};
@@ -838,6 +869,11 @@ export class Game {
         if (t.sub === "own") {
           if (this.hasTimer() && (el >= this.duration() || (act.length && act.every(p => p.id in t.own)))) this.topToGuess();
         } else if (this.hasTimer() && (el >= this.duration() || (act.length && act.every(p => p.id in t.guess)))) this.endRound();
+      } else if (t.mode === "topmaker") {
+        if (t.sub === "write") {
+          const everyone = Object.keys(r.players);
+          if ((this.hasTimer() && el >= this.duration()) || (everyone.length && everyone.every(pid => pid in t.tops))) this.tmToRate();
+        } else if (this.tmAllRated()) this.endRound();
       } else if (t.mode === "most") {
         if (t.winner) this.endRound();
       } else if (t.mode === "bomba") {
@@ -1096,6 +1132,13 @@ export class Game {
         const target = (t.targets || {})[pid], guess = (t.guess || {})[pid], truth = (t.own || {})[target];
         pts[pid] = (guess && truth) ? topScore(guess, truth) * x : 0;
       }
+    } else if (t.mode === "topmaker") {
+      if (t.sub === "write") this.tmLockTops();
+      const res = this.tmResults();
+      for (const pid of Object.keys(r.players)) pts[pid] = ((res[pid] || {}).points || 0) * x;
+      t.result = Object.values(res).sort((a, b) =>
+        (b.votes ? b.sum / b.votes : 0) - (a.votes ? a.sum / a.votes : 0) || b.sum - a.sum
+        || (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0));
     } else if (t.mode === "most") {
       const w = t.winner;
       for (const pid of Object.keys(r.players)) pts[pid] = pid === w ? 1000 * x : 0;
@@ -1120,7 +1163,10 @@ export class Game {
 
   next() {
     const r = this.r;
-    if (r.phase === "round") return this.endRound();
+    if (r.phase === "round") {
+      if (r.task && r.task.mode === "topmaker" && r.task.sub === "write") return this.tmToRate();
+      return this.endRound();
+    }
     if (r.round + 1 >= r.plan.length) { r.phase = "final"; r.version++; }
     else { r.round++; this.beginRound(); }
   }
@@ -1139,7 +1185,123 @@ export class Game {
       return { ok: true, shown: t.shown };
     }
     if (t.mode === "top" && t.sub === "own") { this.topToGuess(); return { ok: true }; }
+    if (t.mode === "topmaker" && t.sub === "write") { this.tmToRate(); return { ok: true }; }
     return { ok: false };
+  }
+
+  // --- Topmaker
+  // koniec pisania: szkice graczy, którzy nie kliknęli "gotowe", stają się ich topkami (jeśli coś wpisali)
+  tmLockTops() {
+    const r = this.r, t = r.task;
+    for (const pid of Object.keys(r.players)) {
+      if (!(pid in t.tops)) {
+        const items = tmClean(t.drafts[pid], t.n);
+        if (items.length) t.tops[pid] = items;
+      }
+    }
+    t.order = sample(Object.keys(r.players).filter(pid => pid in t.tops), Object.keys(r.players).filter(pid => pid in t.tops).length);
+  }
+  tmCanRate() {
+    const t = this.r.task;
+    return this.tmOrder().some(a => Object.keys(this.r.players).some(pid => pid !== a));
+  }
+  // autorzy topek, którzy nadal są w pokoju (wyjście gracza nie psuje oceniania)
+  tmOrder() { return this.r.task.order.filter(a => a in this.r.players); }
+  tmToRate() {
+    const r = this.r, t = r.task;
+    if (t.sub !== "write") return;
+    this.tmLockTops();
+    t.sub = "rate"; t.dur = null;
+    r.t0 = now();
+    r.version++;
+    if (!t.order.length || !this.tmCanRate()) this.endRound();
+  }
+  tmRatedAll(pid) {
+    const t = this.r.task, mine = t.votes[pid] || {};
+    return this.tmOrder().every(a => a === pid || a in mine);
+  }
+  tmAllRated() {
+    const pids = Object.keys(this.r.players);
+    return pids.length > 0 && pids.every(pid => this.tmRatedAll(pid));
+  }
+  // suma i średnia gwiazdek od innych graczy; punkty = średnia x 100 (+300 dla najlepszych). Zaokrąglenie na liczbach całkowitych, jak w Pythonie
+  tmResults() {
+    const r = this.r, t = r.task, res = {};
+    for (const a of this.tmOrder()) {
+      const stars = Object.keys(t.votes).filter(v => v !== a && v in r.players && a in t.votes[v]).map(v => [v, t.votes[v][a]]);
+      const n = stars.length, tot = stars.reduce((x, [, y]) => x + y, 0);
+      const avg100 = n ? Math.floor((tot * 200 + n) / (2 * n)) : 0;
+      res[a] = { pid: a, name: r.players[a].name, items: t.tops[a].slice(), sum: tot, votes: n, avg: avg100 / 100, avg100,
+        winner: false, stars: stars.map(([v, y]) => [r.players[v].name, y]), points: 0 };
+    }
+    const rated = Object.values(res).filter(x => x.votes);
+    for (const x of rated) {
+      x.winner = rated.every(o => x.sum * o.votes >= o.sum * x.votes);
+      x.points = x.avg100 + (x.winner ? TM_WIN_BONUS : 0);
+    }
+    return res;
+  }
+  // gospodarz zmienia zadanie (losowe inne, z listy albo własne), dopóki nikt nie wysłał topki
+  tmSetTask(p, d) {
+    const r = this.r, t = r.task;
+    if (p.id !== r.host) throw new GameError(403, "Tylko gospodarz może to zrobić");
+    if (t.sub !== "write" || Object.keys(t.tops).length) return { ok: false };
+    let task;
+    if (d.custom != null) {
+      const text = String(d.custom || "").replace(/\s+/g, " ").trim().slice(0, 90);
+      if (!text) return { ok: false };
+      task = { id: "custom", cat: "custom", pl: text, en: text };
+    } else if (d.pick) {
+      task = TOPMAKER_TASKS.find(x => x.id === String(d.pick));
+      if (!task) return { ok: false };
+    } else {
+      const used = new Set(r.plan.filter(x => x.task).map(x => x.task.id));
+      const fresh = TOPMAKER_TASKS.filter(x => !used.has(x.id));
+      task = choice(fresh.length ? fresh : TOPMAKER_TASKS);
+    }
+    Object.assign(t, { task, drafts: {}, tops: {}, votes: {}, order: [], rerolls: (t.rerolls || 0) + 1 });
+    r.t0 = now();
+    this.event("tmtask", p.name);
+    r.version++;
+    return { ok: true };
+  }
+  tmAnswer(p, d) {
+    const r = this.r, t = r.task, pid = p.id;
+    if (d.reroll || d.pick || d.custom != null) return this.tmSetTask(p, d);
+    if (t.sub === "write") {
+      if ("draft" in d) {
+        // bez podbijania wersji: szkic zapisuje się tylko na serwerze, nie rozsyłamy go nikomu
+        if (!(pid in t.tops)) t.drafts[pid] = tmClean(d.draft, t.n, true);
+        return { ok: true };
+      }
+      if (d.edit) {
+        if (pid in t.tops) { t.drafts[pid] = tmClean(t.tops[pid], t.n, true); delete t.tops[pid]; r.version++; }
+        return { ok: true };
+      }
+      if ("submit" in d) {
+        const items = tmClean(d.submit, t.n);
+        if (!items.length) return { ok: false, reason: "empty" };
+        t.tops[pid] = items;
+        t.drafts[pid] = tmClean(items, t.n, true);
+        this.event("answered", p.name);
+        this.tick();
+        return { ok: true };
+      }
+      return { ok: false };
+    }
+    if ("rate" in d) {
+      const q = isObj(d.rate) ? d.rate : {};
+      const i = parseInt(q.idx, 10), stars = parseInt(q.stars, 10);
+      if (!Number.isInteger(i) || !Number.isInteger(stars) || i < 0 || i >= t.order.length || stars < 0 || stars > 5) throw new GameError(400, "rate");
+      const author = t.order[i];
+      if (author === pid) return { ok: false };
+      if (stars) (t.votes[pid] = t.votes[pid] || {})[author] = stars;
+      else if (t.votes[pid]) delete t.votes[pid][author];
+      r.version++;
+      this.tick();
+      return { ok: true };
+    }
+    return { ok: false, reason: "late" };
   }
 
   again() {
@@ -1413,6 +1575,7 @@ export class Game {
       r.version++; this.tick();
       return { ok: true, correct: true, title: ans[i].text };
     }
+    if (mode === "topmaker") return this.tmAnswer(p, d);
     if (mode === "top") {
       const ids = (d.order || []).map(x => parseInt(x, 10));
       const expect = t.items.map(m => m.id).slice().sort((a, b) => a - b);
@@ -1459,6 +1622,12 @@ export class Game {
     return Object.values(this.r.players).sort((a, b) => b.score - a.score || (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0));
   }
 
+  doneFlag(p) {
+    const r = this.r, t = r.task;
+    if (r.phase === "round" && t && t.mode === "topmaker") return t.sub === "write" ? p.id in t.tops : this.tmRatedAll(p.id);
+    return p.ans !== null || !!p.got;
+  }
+
   state(me, lang = "pl") {
     const r = this.r, n = now(), t = r.task;
     const players = this.sortedPlayers();
@@ -1470,12 +1639,12 @@ export class Game {
       kind: r.kind || "pack",
       host: r.host, me: me ? me.id : null, feed: r.feed.slice(-6),
       stage_seconds: STAGE_SECONDS, reveal_seconds: REVEAL_SECONDS,
-      modes: r.modes, avail: r.avail, all_modes: r.kind === "most" ? ["most"] : MODES, min_top: topNeed(this.cfg),
+      modes: r.modes, avail: r.avail, all_modes: STANDALONE.includes(r.kind) ? [r.kind] : MODES, min_top: topNeed(this.cfg),
       settings: this.cfg, max_rounds: MAX_ROUNDS,
       players: players.map(p => ({
         id: p.id, name: p.name, score: p.score, online: this.isOnline(p),
         got: (r.phase !== "round" || TITLE_MODES.has(this.mode)) ? p.got : null,
-        done: p.ans !== null || !!p.got, wrong: p.wrong, history: p.history,
+        done: this.doneFlag(p), wrong: p.wrong, history: p.history,
       })),
     };
     if (r.phase !== "round" && r.phase !== "reveal") return out;
@@ -1502,6 +1671,26 @@ export class Game {
         Object.assign(out, { sub: t.sub || "own", items, mine,
           target: target ? { id: target, name: this.pname(target) } : null,
           top_n: t.items.length, score_hint: "n-d" });
+      } else if (mode === "topmaker") {
+        const mid = me ? me.id : null, task = t.task;
+        Object.assign(out, { task: { id: task.id, cat: task.cat, text: lang === "en" ? task.en : task.pl }, sub: t.sub, n: t.n, rerolls: t.rerolls || 0 });
+        if (t.sub === "write") {
+          const sent = mid in t.tops;
+          Object.assign(out, {
+            mine: { draft: (t.drafts[mid] && t.drafts[mid].length) ? t.drafts[mid] : Array(t.n).fill(""), submitted: sent, top: sent ? t.tops[mid] : null },
+            can_change: !!(me && mid === r.host && !Object.keys(t.tops).length),
+            submitted: Object.keys(t.tops).filter(pid => pid in r.players).map(pid => this.pname(pid)),
+            can_advance: !!(me && mid === r.host),
+          });
+        } else {
+          const mv = t.votes[mid] || {};
+          Object.assign(out, {
+            tops: t.order.map((a, i) => ({ idx: i, a })).filter(x => x.a in r.players)
+              .map(({ idx, a }) => ({ idx, items: t.tops[a], mine: a === mid, stars: a !== mid ? (mv[a] || 0) : null })),
+            rated: Object.keys(r.players).filter(pid => this.tmRatedAll(pid)).map(pid => this.pname(pid)),
+            my_done: !!(me && this.tmRatedAll(mid)),
+          });
+        }
       } else if (mode === "most") {
         const started = !!(me && (t.started || {})[me.id]);
         Object.assign(out, {
@@ -1536,6 +1725,7 @@ export class Game {
         if (mode === "kadry" && t.dur == null && (t.stage || 0) < 2) out.can_advance = true;
         else if (mode === "aktorzy" && t.dur == null && (t.shown || 1) < t.cast.length) out.can_advance = true;
         else if (mode === "top" && t.sub === "own") out.can_advance = true;
+        else if (mode === "topmaker" && t.sub === "write") out.can_advance = true;
       }
       if (TITLE_MODES.has(mode) && t.voice) {
         const j = this.judge(), vote = this.cfg.judge === "vote";
@@ -1664,6 +1854,12 @@ export class Game {
         ans.mine = { own: row(t.own[me.id]), target: this.pname(tgt), guess: row(guessIds), truth: row(truthIds),
           marks: placeMarks(guessIds, truthIds), points: me.history.length ? me.history[me.history.length - 1] : 0 };
       }
+    }
+    if (mode === "topmaker") {
+      const task = t.task, res = t.result || [];
+      ans.task = { id: task.id, cat: task.cat, text: lang === "en" ? task.en : task.pl };
+      ans.tops = res.map(x => ({ ...x, points: x.points * this.mult() }));
+      ans.winners = res.filter(x => x.winner).map(x => x.name);
     }
     if (mode === "most") {
       ans.start = t.start; ans.goal = t.goal;

@@ -11,7 +11,7 @@ import db
 
 STAGE_SECONDS = 15          # Kadry: trudny -> średni -> łatwy, co 15 s
 REVEAL_SECONDS = 9
-MANUAL_REVEAL = ("top", "kolejnosc", "licytacja", "bomba", "hotbuzz")   # wyniki tych trybów zawsze czekają na gospodarza
+MANUAL_REVEAL = ("top", "kolejnosc", "licytacja", "bomba", "hotbuzz", "topmaker")   # wyniki tych trybów zawsze czekają na gospodarza
 STAGE_POINTS = [1000, 600, 300]
 FIRST_BONUS = 100
 MAX_PLAYERS = 16
@@ -22,6 +22,13 @@ TOP_OWN = 45                # sekundy na własną topkę
 TOP_GUESS = 45              # sekundy na odgadywanie cudzej
 MOST_TIME = 90              # dawny limit rundy Mostu (Filmrun nie używa zegara)
 LIC_BID_CAP = 30            # max deklaracja, gdy pytanie nie ma listy odpowiedzi
+# Topmaker: ułóż topkę do zadania, potem oceń cudze gwiazdkami. Gra osobna (jak Filmrun), bez danych pakietów.
+STANDALONE = ("most", "topmaker")
+TM_N, TM_N_MIN, TM_N_MAX = 5, 3, 10
+TM_TIME = 300               # domyślnie 5 minut na ułożenie topki
+TM_STAR_POINTS = 100        # punkty za średnią gwiazdek: średnia x 100 (max 500)
+TM_WIN_BONUS = 300          # premia dla topki z najwyższą średnią (remis: każda)
+TM_ITEM_LEN = 60
 
 MODES = ["kadry", "zoom", "licytacja", "rok", "kolejnosc", "plakat", "aktorzy", "top", "bomba", "hotbuzz"]
 DURATION = {"kadry": 3 * STAGE_SECONDS, "zoom": 30, "plakat": 30, "top": TOP_OWN, "rok": 25, "kolejnosc": 40}
@@ -75,7 +82,8 @@ LIC_DONE_DELAY = 3          # licytacja na głos: chwila na cofnięcie ostatnieg
 DEFAULTS = {"time": 0, "mode_time": {}, "order": "mix", "per_mode": False, "mode_rounds": {},
             "answer": "type", "mode_answer": {}, "judge": "rotate", "lic_answer": 30, "lic_bid": 10,
             "hints": True, "final_x": 1, "top_n": TOP_N, "top_own": TOP_OWN, "top_guess": TOP_GUESS,
-            "most_time": MOST_TIME, "titles": "ui", "bomb_fuse": "normal", "buzz_answer": 8, "bomb_check": True}
+            "most_time": MOST_TIME, "titles": "ui", "bomb_fuse": "normal", "buzz_answer": 8, "bomb_check": True,
+            "tm_time": TM_TIME, "tm_n": TM_N}
 
 
 def _int(v, lo, hi, dflt):
@@ -151,7 +159,25 @@ def norm_settings(d):
         "bomb_fuse": d.get("bomb_fuse") if d.get("bomb_fuse") in BOMB_FUSE else "normal",
         "buzz_answer": _int(d.get("buzz_answer"), 4, 20, 8),
         "bomb_check": d.get("bomb_check") is not False,
+        "tm_time": phase_limit(d.get("tm_time"), 60, 1800, TM_TIME),
+        "tm_n": _int(d.get("tm_n"), TM_N_MIN, TM_N_MAX, TM_N),
     }
+
+
+def tm_clean(raw, n, keep_empty=False):
+    """Wpisy topki: teksty bez nadmiarowych spacji, max n sztuk. Pusty wpis i powtórka (ten sam tytuł) odpadają,
+    chyba że keep_empty (szkic zachowuje puste miejsca, żeby wpisy zostały w swoich polach)."""
+    items = [re.sub(r"\s+", " ", x if isinstance(x, str) else "").strip()[:TM_ITEM_LEN]
+             for x in (raw if isinstance(raw, list) else [])[:50]]
+    if keep_empty:
+        return (items[:n] + [""] * n)[:n]
+    out, seen = [], set()
+    for x in items:
+        key = norm_title(x)
+        if x and key not in seen:
+            seen.add(key)
+            out.append(x)
+    return out[:n]
 
 
 # ------------------------------------------------------------ dopasowanie odpowiedzi
@@ -677,7 +703,7 @@ class Room:
         if kind in ("filmrun", "bridge"):
             kind = "most"
         self.kind = kind
-        self.modes = ["most"] if kind == "most" else [k for k in MODES if avail.get(k, {}).get("ok")]
+        self.modes = [kind] if kind in STANDALONE else [k for k in MODES if avail.get(k, {}).get("ok")]
         self.rounds = max(1, min(int(rounds or 10), MAX_ROUNDS))
         self.cfg = norm_settings({})
         self.players = {}
@@ -730,11 +756,15 @@ class Room:
             self.rounds = _int(rounds, 1, MAX_ROUNDS, self.rounds)
         if settings is not None:
             self.cfg = norm_settings(settings)
-            if self.kind != "most":
+            if not self.standalone():
                 self.avail = availability(self.pack, self.movies, False, self.cfg)
                 if self.modes:
                     self.modes = [k for k in self.modes if self.avail.get(k, {}).get("ok")] or                                  [k for k in MODES if self.avail.get(k, {}).get("ok")]
         self.version += 1
+
+    def standalone(self):
+        """Gry osobne (Filmrun, Topmaker): nie używają trybów pakietu."""
+        return self.kind in STANDALONE
 
     def total_rounds(self):
         c = self.cfg
@@ -755,6 +785,8 @@ class Room:
         mode, c = t["mode"], self.cfg
         if mode == "licytacja":
             return c["lic_answer"], c["lic_bid"]
+        if mode == "topmaker":
+            return (None if c["tm_time"] == -1 else c["tm_time"]), None
         if mode in ("most", "bomba", "hotbuzz"):
             return None, None
         if mode == "top":
@@ -776,10 +808,10 @@ class Room:
 
     # --- przebieg
     def start(self):
-        if self.kind != "most" and not self.modes:
+        if not self.standalone() and not self.modes:
             raise ValueError("no modes")
         used, self.plan = set(), []
-        modes = self.plan_modes() if self.kind != "most" else ["most"] * self.rounds
+        modes = [self.kind] * self.rounds if self.standalone() else self.plan_modes()
         for mode in modes:
             t = self.make_task(mode, used)
             if t:
@@ -787,6 +819,8 @@ class Room:
                 if mode == "top":
                     t["own_dur"], t["guess_dur"] = t["dur"], t["step"]
                     t["dur"] = t["own_dur"]
+                elif mode == "topmaker":
+                    t["write_dur"] = t["dur"]
                 self.plan.append(t)
         for p in self.players.values():
             p.update(score=0, history=[])
@@ -823,6 +857,14 @@ class Room:
                 return None
             items = random.sample(ms, n)
             return {"mode": mode, "items": items, "sub": "own", "own": {}, "guess": {}, "targets": {}}
+        if mode == "topmaker":
+            import topmaker_tasks
+            pool = topmaker_tasks.TASKS
+            fresh = [x for x in pool if ("tm", x["id"]) not in used] or pool
+            task = random.choice(fresh)
+            used.add(("tm", task["id"]))
+            return {"mode": mode, "task": task, "n": self.cfg["tm_n"], "sub": "write", "drafts": {}, "tops": {},
+                    "order": [], "votes": {}, "result": None}
         if mode == "most":
             import most
             pair = most.pick_filmrun_pair(db.connect(), ms, lang="pl")
@@ -902,6 +944,9 @@ class Room:
         elif t["mode"] == "top":
             t.update(sub="own", own={}, guess={}, targets={})
             t["dur"] = t["own_dur"] if "own_dur" in t else self.cfg["top_own"]
+        elif t["mode"] == "topmaker":
+            t.update(sub="write", drafts={}, tops={}, order=[], votes={}, result=None, n=self.cfg["tm_n"],
+                     dur=t.get("write_dur", self.cfg["tm_time"] if self.cfg["tm_time"] != -1 else None))
         elif t["mode"] == "most":
             t.setdefault("started", {})
             t.setdefault("stopped", {})
@@ -1069,6 +1114,13 @@ class Room:
                     if self.has_timer() and (el >= self.duration() or (act and all(p["id"] in t["own"] for p in act))):
                         self.top_to_guess()
                 elif self.has_timer() and (el >= self.duration() or (act and all(p["id"] in t["guess"] for p in act))):
+                    self.end_round()
+            elif t["mode"] == "topmaker":
+                if t.get("sub") == "write":
+                    everyone = list(self.players)
+                    if (self.has_timer() and el >= self.duration()) or (everyone and all(pid in t["tops"] for pid in everyone)):
+                        self.tm_to_rate()
+                elif self.tm_all_rated():
                     self.end_round()
             elif t["mode"] == "most":
                 if t.get("winner"):
@@ -1359,6 +1411,13 @@ class Room:
                 target = t["targets"].get(pid)
                 guess, truth = t["guess"].get(pid), t["own"].get(target)
                 pts[pid] = (top_score(guess, truth) * x) if guess and truth else 0
+        elif t["mode"] == "topmaker":
+            if t.get("sub") == "write":
+                self.tm_lock_tops()
+            res = self.tm_results()
+            for pid in self.players:
+                pts[pid] = res.get(pid, {}).get("points", 0) * x
+            t["result"] = sorted(res.values(), key=lambda r: (-(r["sum"] / r["votes"] if r["votes"] else 0), -r["sum"], r["name"].lower()))
         elif t["mode"] == "most":
             w = t.get("winner")
             for pid in self.players:
@@ -1385,6 +1444,8 @@ class Room:
 
     def next(self):
         if self.phase == "round":
+            if self.task and self.task["mode"] == "topmaker" and self.task.get("sub") == "write":
+                return self.tm_to_rate()
             return self.end_round()
         if self.round + 1 >= len(self.plan):
             self.phase = "final"
@@ -1409,7 +1470,141 @@ class Room:
         if t["mode"] == "top" and t.get("sub") == "own":
             self.top_to_guess()
             return {"ok": True}
+        if t["mode"] == "topmaker" and t.get("sub") == "write":
+            self.tm_to_rate()
+            return {"ok": True}
         return {"ok": False}
+
+    # --- Topmaker
+    def tm_lock_tops(self):
+        """Koniec pisania: szkice graczy, którzy nie kliknęli "gotowe", stają się ich topkami (jeśli coś wpisali)."""
+        t = self.task
+        for pid in self.players:
+            if pid not in t["tops"]:
+                items = tm_clean(t["drafts"].get(pid), t["n"])
+                if items:
+                    t["tops"][pid] = items
+        order = [pid for pid in self.players if pid in t["tops"]]
+        random.shuffle(order)
+        t["order"] = order
+
+    def tm_can_rate(self):
+        """Czy ktoś ma kogo oceniać (są co najmniej dwie topki albo ktoś bez własnej topki ocenia jedyną)."""
+        t = self.task
+        return any(a != pid for a in self.tm_order() for pid in self.players)
+
+    def tm_order(self):
+        """Autorzy topek, którzy nadal są w pokoju (wyjście gracza nie psuje oceniania)."""
+        return [a for a in self.task["order"] if a in self.players]
+
+    def tm_to_rate(self):
+        t = self.task
+        if t.get("sub") != "write":
+            return
+        self.tm_lock_tops()
+        t["sub"], t["dur"] = "rate", None
+        self.t0 = time.time()
+        self.version += 1
+        if not t["order"] or not self.tm_can_rate():
+            self.end_round()
+
+    def tm_rated_all(self, pid):
+        t = self.task
+        mine = t["votes"].get(pid, {})
+        return all(a in mine for a in self.tm_order() if a != pid)
+
+    def tm_all_rated(self):
+        t = self.task
+        return bool(self.players) and all(self.tm_rated_all(pid) for pid in self.players)
+
+    def tm_results(self):
+        """Wynik każdej topki: suma i średnia gwiazdek od innych graczy. Punkty = średnia x 100 (+300 dla najlepszych).
+        Średnia zaokrąglana w górę na sztywno na liczbach całkowitych (to samo w JS), bez floatów."""
+        t, res = self.task, {}
+        for a in self.tm_order():
+            stars = [(v, t["votes"][v][a]) for v in t["votes"] if v != a and v in self.players and a in t["votes"][v]]
+            n, tot = len(stars), sum(s for _, s in stars)
+            avg100 = (tot * 200 + n) // (2 * n) if n else 0
+            res[a] = {"pid": a, "name": self.players[a]["name"], "items": list(t["tops"][a]), "sum": tot, "votes": n,
+                      "avg": avg100 / 100, "avg100": avg100, "winner": False,
+                      "stars": [[self.players[v]["name"], s] for v, s in stars], "points": 0}
+        rated = [r for r in res.values() if r["votes"]]
+        for r in rated:
+            # najwyższa średnia (porównanie ułamków bez zaokrągleń); remis: wygrywają wszyscy
+            r["winner"] = all(r["sum"] * o["votes"] >= o["sum"] * r["votes"] for o in rated)
+            r["points"] = r["avg100"] + (TM_WIN_BONUS if r["winner"] else 0)
+        return res
+
+    def tm_set_task(self, p, d):
+        """Gospodarz zmienia zadanie (losowe inne, z listy albo własne), dopóki nikt nie wysłał topki."""
+        t = self.task
+        if p["id"] != self.host:
+            raise PermissionError("host")
+        if t.get("sub") != "write" or t["tops"]:
+            return {"ok": False}
+        import topmaker_tasks
+        if d.get("custom") is not None:
+            text = re.sub(r"\s+", " ", str(d.get("custom") or "")).strip()[:90]
+            if not text:
+                return {"ok": False}
+            task = {"id": "custom", "cat": "custom", "pl": text, "en": text}
+        elif d.get("pick"):
+            task = topmaker_tasks.BY_ID.get(str(d["pick"]))
+            if not task:
+                return {"ok": False}
+        else:
+            used = {x["task"]["id"] for x in self.plan if x.get("task")}
+            pool = [x for x in topmaker_tasks.TASKS if x["id"] not in used] or topmaker_tasks.TASKS
+            task = random.choice(pool)
+        t.update(task=task, drafts={}, tops={}, votes={}, order=[], rerolls=int(t.get("rerolls") or 0) + 1)
+        self.t0 = time.time()
+        self.event("tmtask", p["name"])
+        self.version += 1
+        return {"ok": True}
+
+    def tm_answer(self, p, d):
+        t, pid = self.task, p["id"]
+        if d.get("reroll") or d.get("pick") or d.get("custom") is not None:
+            return self.tm_set_task(p, d)
+        if t["sub"] == "write":
+            if "draft" in d:
+                if pid not in t["tops"]:
+                    t["drafts"][pid] = tm_clean(d["draft"], t["n"], keep_empty=True)   # bez podbijania wersji: zapis tylko na serwerze
+                return {"ok": True}
+            if d.get("edit"):
+                if pid in t["tops"]:
+                    t["drafts"][pid] = tm_clean(t["tops"].pop(pid), t["n"], keep_empty=True)
+                    self.version += 1
+                return {"ok": True}
+            if "submit" in d:
+                items = tm_clean(d["submit"], t["n"])
+                if not items:
+                    return {"ok": False, "reason": "empty"}
+                t["tops"][pid] = items
+                t["drafts"][pid] = tm_clean(items, t["n"], keep_empty=True)
+                self.event("answered", p["name"])
+                self.tick()
+                return {"ok": True}
+            return {"ok": False}
+        if "rate" in d:
+            r = d["rate"] if isinstance(d["rate"], dict) else {}
+            try:
+                i, stars = int(r.get("idx")), int(r.get("stars"))
+            except (TypeError, ValueError):
+                raise ValueError("rate")
+            if not 0 <= i < len(t["order"]) or not 0 <= stars <= 5:
+                raise ValueError("rate")
+            author = t["order"][i]
+            if author == pid:
+                return {"ok": False}
+            if stars:
+                t["votes"].setdefault(pid, {})[author] = stars
+            else:
+                t["votes"].get(pid, {}).pop(author, None)
+            self.version += 1
+            self.tick()
+            return {"ok": True}
+        return {"ok": False, "reason": "late"}
 
     def top_lock_remaining(self):
         t = self.task
@@ -1699,6 +1894,8 @@ class Room:
             return {"ok": True}
         if mode == "most":
             return self.most_answer(p, d)
+        if mode == "topmaker":
+            return self.tm_answer(p, d)
         if mode == "bomba":
             if d.get("light"):
                 return self.bomb_light(p)
@@ -1740,6 +1937,12 @@ class Room:
     def pname(self, pid):
         return self.players[pid]["name"] if pid in self.players else None
 
+    def done_flag(self, p):
+        t = self.task
+        if self.phase == "round" and t and t["mode"] == "topmaker":
+            return p["id"] in t["tops"] if t["sub"] == "write" else self.tm_rated_all(p["id"])
+        return p["ans"] is not None or bool(p["got"])
+
     def state(self, me, lang="pl"):
         self.tick()
         now = time.time()
@@ -1752,13 +1955,13 @@ class Room:
                      if k in self.pack or k in ("id", "name", "name_en", "slug", "color")},
             "kind": self.kind, "host": self.host, "me": me["id"] if me else None, "feed": self.feed[-6:],
             "stage_seconds": STAGE_SECONDS, "reveal_seconds": REVEAL_SECONDS,
-            "modes": self.modes, "avail": self.avail, "all_modes": MODES if self.kind != "most" else ["most"],
+            "modes": self.modes, "avail": self.avail, "all_modes": [self.kind] if self.standalone() else MODES,
             "min_top": top_need(self.cfg),
             "settings": self.cfg, "max_rounds": MAX_ROUNDS,
             "players": [{"id": p["id"], "name": p["name"], "score": p["score"],
                          "online": now - p["seen"] < 20,
                          "got": p["got"] if (self.phase != "round" or self.mode in TITLE_MODES) else None,
-                         "done": p["ans"] is not None or bool(p["got"]),
+                         "done": self.done_flag(p),
                          "wrong": p["wrong"], "history": p["history"]} for p in players],
         }
         if self.phase not in ("round", "reveal"):
@@ -1799,6 +2002,25 @@ class Room:
                            target={"id": target, "name": self.pname(target)} if target else None,
                            top_n=len(t["items"]),
                            score_hint="n-d")
+            elif mode == "topmaker":
+                mid = me["id"] if me else None
+                task = t["task"]
+                out.update(task={"id": task["id"], "cat": task["cat"], "text": task["en"] if lang == "en" else task["pl"]},
+                           sub=t["sub"], n=t["n"], rerolls=int(t.get("rerolls") or 0))
+                if t["sub"] == "write":
+                    sent = mid in t["tops"]
+                    out.update(mine={"draft": t["drafts"].get(mid) or [""] * t["n"], "submitted": sent,
+                                     "top": t["tops"].get(mid) if sent else None},
+                               can_change=bool(me and mid == self.host and not t["tops"]),
+                               submitted=[self.pname(pid) for pid in t["tops"] if pid in self.players],
+                               can_advance=bool(me and mid == self.host))
+                else:
+                    mine_votes = t["votes"].get(mid, {})
+                    out.update(tops=[{"idx": i, "items": t["tops"][a], "mine": a == mid,
+                                      "stars": mine_votes.get(a, 0) if a != mid else None}
+                                     for i, a in enumerate(t["order"]) if a in self.players],
+                               rated=[self.pname(pid) for pid in self.players if self.tm_rated_all(pid)],
+                               my_done=bool(me and self.tm_rated_all(mid)))
             elif mode == "most":
                 started = bool(me and me["id"] in (t.get("started") or {}))
                 out.update(start=t["start"], goal=t["goal"],
@@ -1830,6 +2052,8 @@ class Room:
                 elif mode == "aktorzy" and t.get("dur") is None and int(t.get("shown") or 1) < len(t["cast"]):
                     out["can_advance"] = True
                 elif mode == "top" and t.get("sub") == "own":
+                    out["can_advance"] = True
+                elif mode == "topmaker" and t.get("sub") == "write":
                     out["can_advance"] = True
             if mode in TITLE_MODES and t["voice"]:
                 j = self.judge()
@@ -1984,6 +2208,11 @@ class Room:
                     "own_marks": [],
                     "points": (me["history"][-1] if me["history"] else 0),
                 }
+        if mode == "topmaker":
+            task = t["task"]
+            ans.update(task={"id": task["id"], "cat": task["cat"], "text": task["en"] if lang == "en" else task["pl"]},
+                       tops=[dict(r, points=r["points"] * self.mult()) for r in (t.get("result") or [])],
+                       winners=[r["name"] for r in (t.get("result") or []) if r["winner"]])
         if mode == "most":
             ans.update(start=t["start"], goal=t["goal"],
                        winner=t.get("winner"), winner_name=self.pname(t["winner"]) if t.get("winner") else None)

@@ -1,6 +1,6 @@
 # kadr* - quiz filmowy dla znajomych
 
-Zgadujcie filmy z wybranego pakietu w kilku trybach: po kadrze, zbliżeniu, plakacie, obsadzie, roku premiery, kolejności, w licytacji i w Topce. Osobno jest specjalna gra Filmrun (Wikipedia run, ale o filmach): dostajecie dwóch aktorów, Start otwiera profil pierwszego, szukacie drugiego na Filmwebie albo IMDb i wracacie, żeby wcisnąć Stop.
+Zgadujcie filmy z wybranego pakietu w kilku trybach: po kadrze, zbliżeniu, plakacie, obsadzie, roku premiery, kolejności, w licytacji i w Topce. Osobno są specjalne gry Topmaker (każdy układa topkę na to samo zadanie, potem wszyscy oceniają gwiazdkami) i Filmrun (Wikipedia run, ale o filmach): dostajecie dwóch aktorów, Start otwiera profil pierwszego, szukacie drugiego na Filmwebie albo IMDb i wracacie, żeby wcisnąć Stop.
 
 ## Start
 
@@ -106,6 +106,21 @@ Przeglądarka nie pozwala stronie śledzić kliknięć na imdb.com ani filmweb.p
 W trybach z tytułem pierwsza poprawna odpowiedź dostaje +100 pkt. Tryb bez wystarczających danych jest wyszarzony z podpowiedzią, czego brakuje.
 Admin może wyłączyć dowolny tryb dla pakietu (edytor trybów albo panel "tryby gry" na stronie pakietu).
 
+## Topmaker (tworzenie topek i ocenianie)
+
+Druga specjalna gra poza pakietami, jako osobny box pod pakietami obok Filmruna (PL: **Topmaker**, podtytuł „twórz topki i oceniaj”; EN: **Topmaker**, „make a top, rate the rest”). Nie jest powiązana z danymi filmów z pakietów.
+
+Jak gra:
+1. **Pisanie.** Wszyscy dostają to samo zadanie (np. „Najlepsze filmy 2020 roku”, „Best animated movies 2020-2026”, „Najlepsze filmy z Bradem Pittem”) i wpisują tytuły w uporządkowane pola (od najlepszego). Domyślnie 5 min i 5 pól; można wyjść z aplikacji i szukać w internecie. Szkic zapisuje się sam: na serwerze (po chwili od pisania, przy zejściu z pola i przy wyjściu ze strony) i w `localStorage`, więc wraca po powrocie, także na innym urządzeniu tego samego gracza. Widać, kto już wysłał topkę. Faza kończy się po upływie czasu (szkice wysyłają się same), gdy wszyscy wysłali albo gdy gospodarz ją zakończy.
+2. **Ocenianie.** Wszystkie topki obok siebie (desktop) albo jedna pod drugą (mobile), anonimowo, w losowej kolejności. Każdą cudzą topkę oceniasz 1-5 gwiazdkami (własnej nie da się ocenić; zmiana zdania możliwa do końca fazy). Faza kończy się, gdy wszyscy ocenią, albo gdy gospodarz ją zakończy.
+3. **Wyniki.** Autorzy, suma i średnia gwiazdek, zwycięzca (najwyższa średnia; remis = wszyscy remisujący wygrywają). Gospodarz klika „dalej” między fazami. Punkty kumulują się w rundach; na końcu ranking (ostatnia runda razy mnożnik finału).
+
+Punkty za rundę: średnia gwiazdek x 100 (zaokrąglona do całości, w obu serwerach tak samo) + 300 premii dla zwycięzcy. Głosy graczy, którzy wyszli z pokoju, i topki autorów, którzy wyszli, są pomijane.
+
+Ustawienia gospodarza w lobby: czas pisania (`3 / 5 / 10 min` albo `bez limitu`), liczba miejsc w topce (3 / 5 / 7 / 10), liczba rund; w rundzie gospodarz może wylosować inne zadanie, wybrać z listy albo wpisać własne (dopóki nikt nie wysłał topki).
+
+Lista zadań (93, PL + EN): każdy rok 2000-2026 (27), animacje, horrory, aktorzy i reżyserzy, gatunki, dekady, przedziały lat i inne. Źródło to `topmaker_tasks.py`; plik `cloudflare/src/topmaker_tasks.js` jest z niego generowany (`python3 topmaker_tasks.py --write`) i wchodzi w kod Workera, więc **wystarcza wdrożenie samego kodu (`--code-only`)**, bez wgrywania danych i bez zmian w bazie. Lista jest też pod `GET /api/topmaker/tasks`.
+
 ## Ustawienia gry (lobby)
 
 Gospodarz ustawia grę w lobby; pozostali gracze widzą ustawienia tylko do odczytu. Ostatnie ustawienia zapisują się w przeglądarce gospodarza i wracają przy kolejnej grze.
@@ -172,7 +187,7 @@ Pula Filmrun jest w `static/filmrun/` (JSON + zdjęcia) i w `cloudflare/src/film
 
 ```
 python3 test_scraper_fallback.py
-python3 test_rules.py           # zasady: Top, Filmrun (Start/Stop), licytacja (wpis = ocena, Poprawnie od razu, wyniki czekają na gospodarza), podpowiedzi, zdjęcia
+python3 test_rules.py           # zasady: Top, Topmaker (pisanie/ocenianie/punkty), Filmrun (Start/Stop), licytacja (wpis = ocena, Poprawnie od razu, wyniki czekają na gospodarza), podpowiedzi, zdjęcia
 python3 test_game.py            # na kopii quiz.db: migracje, wklejanie PL, atrapa TMDB, gra 2 graczy we wszystkich trybach (w tym Top)
 python3 test_editors.py         # na kopii quiz.db: scraper IMDb/Filmweb na atrapie, edytory (w tym kadr Zoom), Custom na liście pakietów, licytacja z pytaniem
 node cloudflare/test/rules.mjs  # ten sam zestaw zasad dla portu na Workers

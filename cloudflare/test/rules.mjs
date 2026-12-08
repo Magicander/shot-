@@ -1,6 +1,8 @@
 // Testy zasad portu (bez wranglera): node cloudflare/test/rules.mjs - te same scenariusze co test_rules.py
 import { readFileSync } from "node:fs";
-import { Game, newRoom, normSettings, JUDGE_GRACE, LIC_DONE_DELAY, LIC_BID_CAP, licTotal, topScore, topAssign, availability, mergePackData, MODES, BOMB_FUSE, remakeTags, placeMarks, timeOpt, REVEAL_SECONDS, GameError, matchActorPhotos, questionFaces, bestAnswer, answerNames, MANUAL_REVEAL } from "../src/game.js";
+import { Game, newRoom, normSettings, JUDGE_GRACE, LIC_DONE_DELAY, LIC_BID_CAP, licTotal, topScore, topAssign, availability, mergePackData, MODES, BOMB_FUSE, remakeTags, placeMarks, timeOpt, REVEAL_SECONDS, GameError, matchActorPhotos, questionFaces, bestAnswer, answerNames, MANUAL_REVEAL, TM_ITEM_LEN } from "../src/game.js";
+import { TOPMAKER_TASKS as tk } from "../src/topmaker_tasks.js";
+import { spawnSync } from "node:child_process";
 import { scrapeCtx, fetchOne, parseFilmwebCast, parseImdbPage, absFwPhoto, isPlaceholderUrl, chain as scrapeChain, fetchActorImage } from "../src/webscrape.js";
 import { mostScore, pathMovies, pickPairFromGraph, localGraph, pickFilmrunPair, poolPeople } from "../src/most.js";
 
@@ -28,7 +30,7 @@ const st = (g, p) => g.state(p, "pl");
 let A, B, C, t;
 
 console.log("ustawienia");
-const DEF = { time: 0, mode_time: {}, order: "mix", per_mode: false, mode_rounds: {}, answer: "type", mode_answer: {}, judge: "rotate", lic_answer: 30, lic_bid: 10, hints: true, final_x: 1, top_n: 5, top_own: 45, top_guess: 45, most_time: 90, titles: "ui", bomb_fuse: "normal", buzz_answer: 8, bomb_check: true };
+const DEF = { time: 0, mode_time: {}, order: "mix", per_mode: false, mode_rounds: {}, answer: "type", mode_answer: {}, judge: "rotate", lic_answer: 30, lic_bid: 10, hints: true, final_x: 1, top_n: 5, top_own: 45, top_guess: 45, most_time: 90, titles: "ui", bomb_fuse: "normal", buzz_answer: 8, bomb_check: true, tm_time: 300, tm_n: 5 };
 check(eq(normSettings({}), DEF), "domyślne ustawienia");
 let d = normSettings({ time: 5, mode_time: { kadry: 500, licytacja: 40, xx: 3 }, order: "fixed", answer: "voice", mode_answer: { rok: "voice", zoom: "type" }, judge: "vote", lic_answer: 999, lic_bid: 1, final_x: 7, hints: false, mode_rounds: { rok: 50 } });
 check(d.time === 10 && eq(d.mode_time, { kadry: 120 }), "czas przycięty do 10..120, licytacja bez nadpisania");
@@ -776,6 +778,171 @@ console.log("licytacja: punkty dostaje tylko odpowiadający");
   g.answer(B, { verdict: false }, "pl"); g.answer(C, { verdict: false }, "pl");
   check(g.r.phase === "reveal" && !t.success, "porażka po czasie (1 z 3 odpowiedzi)");
   check(eq([A.score, B.score, C.score], [0, 0, 0]) && [A, B, C].every(p => p.history.at(-1) === 0), "porażka: nikt nie dostaje punktów");
+}
+
+console.log("Topmaker: lista zadań");
+check(tk.length >= 80 && new Set(tk.map(x => x.id)).size === tk.length, `zadań: ${tk.length}, identyfikatory unikalne`);
+check(tk.every(x => x.pl && x.en && x.cat), "każde zadanie ma tekst PL i EN oraz kategorię");
+check(eq(tk.filter(x => x.cat === "year").map(x => +x.id.split("-")[1]).sort(), Array.from({ length: 27 }, (_, i) => 2000 + i)), "27 zadań: każdy rok 2000-2026");
+{
+  const py = spawnSync("python3", ["-c", "import json,topmaker_tasks as t;print(json.dumps(t.TASKS))"], { cwd: new URL("../../", import.meta.url).pathname, encoding: "utf8" });
+  if (py.status === 0) check(eq(JSON.parse(py.stdout), tk), "lista zadań w JS = lista w Pythonie (topmaker_tasks.py)");
+  else console.log("  (pominięto porównanie z Pythonem: brak python3)");
+}
+
+console.log("Topmaker: ustawienia i plan");
+const TMPACK = { id: "topmaker", slug: "topmaker", name: "Topmaker", name_en: "Topmaker", color: "#7A4DFF", questions: [], modes_off: "" };
+function tmroom(n = 3, settings = {}, rounds = 2) {
+  const r = newRoom("TEST", { pack: clone(TMPACK), avail: { topmaker: { ok: true } } }, rounds, "topmaker");
+  const g = new Game(r, []);
+  const ps = ["A", "B", "C", "D", "E", "F", "G", "H", "I"].slice(0, n).map(x => g.addPlayer(x));
+  g.configure(null, null, settings);
+  return [g, ps];
+}
+{
+  let d = normSettings({ tm_time: 5, tm_n: 1 });
+  check(d.tm_time === 60 && d.tm_n === 3, "czas topki min. 60 s, miejsc min. 3");
+  d = normSettings({ tm_time: 99999, tm_n: 99 });
+  check(d.tm_time === 1800 && d.tm_n === 10, "czas topki max. 1800 s, miejsc max. 10");
+  check(normSettings({ tm_time: -1 }).tm_time === -1 && normSettings({ tm_time: "off" }).tm_time === -1, "bez limitu czasu");
+  let [g, [A, B, C]] = tmroom(3, { tm_n: 4 }, 3);
+  check(eq(g.r.modes, ["topmaker"]), "gra osobna: jeden tryb, bez trybów pakietu");
+  g.start();
+  const ids = g.r.plan.map(x => x.task.id);
+  check(g.r.plan.length === 3 && new Set(ids).size === 3 && g.r.plan.every(x => x.mode === "topmaker"), "3 rundy, różne zadania");
+  check(g.r.plan[0].dur === 300 && g.r.plan[0].n === 4, "5 minut i 4 pola");
+  let s = st(g, A);
+  check(s.mode === "topmaker" && s.sub === "write" && s.n === 4 && s.duration === 300 && !s.untimed, "stan: pisanie z zegarem");
+  check(s.task.text === g.r.plan[0].task.pl && g.state(A, "en").task.text === g.r.plan[0].task.en, "zadanie po polsku i angielsku");
+  check(s.can_change && !st(g, B).can_change, "zmiana zadania tylko dla gospodarza");
+  const [g2] = tmroom(2, { tm_time: -1 }); g2.start();
+  check(g2.r.plan[0].dur === null && st(g2, g2.r.players[g2.r.host]).untimed, "bez limitu: gospodarz kończy pisanie");
+}
+
+console.log("Topmaker: szkic, wysyłanie, zmiana zadania");
+{
+  const [g, [A, B, C]] = tmroom(3, { tm_n: 5 });
+  g.start(); const t = g.r.task;
+  const v0 = g.r.version;
+  check(eq(g.answer(A, { draft: ["  Heat ", "", "Se7en", "x".repeat(200)] }, "pl"), { ok: true }), "szkic zapisany");
+  check(g.r.version === v0, "szkic nie podbija wersji (nic nie jest rozsyłane)");
+  check(eq(st(g, A).mine.draft, ["Heat", "", "Se7en", "x".repeat(TM_ITEM_LEN), ""]), "szkic przycięty i uzupełniony do 5 pól (puste miejsca zostają)");
+  check(eq(st(g, B).mine.draft, ["", "", "", "", ""]), "cudzego szkicu nie widać");
+  check(g.answer(A, { submit: ["", "  "] }, "pl").reason === "empty", "pusta topka nie przechodzi");
+  check(g.answer(A, { submit: ["Heat", "se7en", "Heat", "The Heat", "Alien", "Aliens", "Sześć"] }, "pl").ok, "wysłanie topki");
+  check(eq(t.tops[A.id], ["Heat", "se7en", "Alien", "Aliens", "Sześć"]), "powtórki odpadają, max 5 wpisów, kolejność zachowana");
+  const s = st(g, B);
+  check(eq(s.submitted, ["A"]) && s.players.find(p => p.id === A.id).done, "widać kto już wysłał");
+  check(st(g, A).mine.submitted && st(g, A).mine.top[0] === "Heat", "autor widzi swoją wysłaną topkę");
+  g.answer(A, { draft: ["zmiana"] }, "pl");
+  check(t.tops[A.id][0] === "Heat", "szkic po wysłaniu nic nie zmienia");
+  check(!st(g, g.r.players[g.r.host]).can_change && eq(g.answer(A, { reroll: true }, "pl"), { ok: false }), "po wysłaniu pierwszej topki zadania nie da się zmienić");
+  g.answer(A, { edit: true }, "pl");
+  check(!(A.id in t.tops) && st(g, A).mine.draft[0] === "Heat", "popraw: topka wraca do szkicu");
+  let thrown = false;
+  try { g.answer(B, { reroll: true }, "pl"); } catch (e) { thrown = e instanceof GameError && e.code === 403; }
+  check(thrown, "gracz nie zmienia zadania");
+  const old = t.task.id; T += 20;
+  check(g.answer(A, { reroll: true }, "pl").ok && t.task.id !== old && g.r.t0 === T && eq(t.drafts, {}), "losowanie innego zadania: nowe zadanie, czas od nowa, szkice czyste");
+  check(g.answer(A, { pick: "year-2020" }, "pl").ok && t.task.id === "year-2020", "wybór z listy");
+  check(eq(g.answer(A, { pick: "nie-ma" }, "pl"), { ok: false }) && t.task.id === "year-2020", "nieznane zadanie ignorowane");
+  check(g.answer(A, { custom: "  Najlepsze   filmy o psach " }, "pl").ok && t.task.pl === "Najlepsze filmy o psach", "własne zadanie");
+}
+
+console.log("Topmaker: koniec pisania, ocenianie, wyniki");
+{
+  let [g, [A, B, C]] = tmroom(3, { tm_time: 180, tm_n: 5, final_x: 2 }, 2);
+  g.start(); let t = g.r.task;
+  g.answer(A, { submit: ["Heat", "Se7en"] }, "pl");
+  g.answer(B, { draft: ["Alien", "Aliens", ""] }, "pl");
+  adv(g, 100, ["C"]);
+  check(st(g, A).sub === "write", "przed końcem czasu nadal pisanie");
+  adv(g, 90);
+  let s = st(g, A);
+  check(s.sub === "rate" && s.untimed, "po czasie ocenianie, bez zegara");
+  check(eq(Object.keys(t.tops).sort(), [A.id, B.id].sort()) && eq(t.tops[B.id], ["Alien", "Aliens"]), "szkic gracza, który nie kliknął gotowe, staje się topką; pusty gracz bez topki");
+  check(eq([...t.order].sort(), [A.id, B.id].sort()), "do oceny tylko dwie topki");
+  check(s.tops.every(x => eq(Object.keys(x).sort(), ["idx", "items", "mine", "stars"])) && s.tops.filter(x => x.mine).length === 1, "topki anonimowe, jedna oznaczona jako moja");
+  const mineIdx = s.tops.find(x => x.mine).idx;
+  check(eq(g.answer(A, { rate: { idx: mineIdx, stars: 5 } }, "pl"), { ok: false }), "własnej topki nie oceniasz");
+  let bad = 0;
+  for (const rate of [{ idx: 0, stars: 9 }, { idx: 7, stars: 3 }]) { try { g.answer(A, { rate }, "pl"); } catch (e) { if (e instanceof GameError) bad++; } }
+  check(bad === 2, "gwiazdki 1-5 i poprawny indeks");
+  check(g.answer(A, { submit: ["spóźnione"] }, "pl").reason === "late", "wysłanie po końcu pisania: reason late");
+  const idx = pid => t.order.indexOf(pid);
+  check(st(g, C).my_done === false && st(g, C).players.find(p => p.id === C.id).done === false, "C musi ocenić dwie cudze topki");
+  g.answer(A, { rate: { idx: idx(B.id), stars: 2 } }, "pl");
+  check(st(g, A).my_done, "A ocenił jedyną cudzą topkę");
+  g.answer(B, { rate: { idx: idx(A.id), stars: 5 } }, "pl");
+  g.answer(C, { rate: { idx: idx(A.id), stars: 4 } }, "pl");
+  check(g.r.phase === "round", "ocenianie trwa, dopóki C nie oceni obu");
+  g.answer(C, { rate: { idx: idx(B.id), stars: 3 } }, "pl");
+  check(g.r.phase === "reveal", "wszyscy ocenili: koniec rundy");
+  const a = st(g, A).answer;
+  const ra = a.tops.find(x => x.name === "A"), rb = a.tops.find(x => x.name === "B");
+  check(eq([ra.sum, ra.votes, ra.avg, ra.winner], [9, 2, 4.5, true]), "A: 5+4 = 9, średnia 4.5, wygrywa");
+  check(eq([rb.sum, rb.votes, rb.avg, rb.winner], [5, 2, 2.5, false]), "B: 2+3 = 5, średnia 2.5");
+  check(eq(a.winners, ["A"]) && a.tops[0].name === "A", "zwycięzca na pierwszym miejscu");
+  check(ra.points === 750 && rb.points === 250, "punkty: średnia x 100, +300 dla zwycięzcy");
+  check(eq([A, B, C].map(p => p.score), [750, 250, 0]) && eq([A, B, C].map(p => p.history.at(-1)), [750, 250, 0]), "punkty trafiają na konta");
+  check(eq(ra.stars.map(x => x.join(":")).sort(), ["B:5", "C:4"]), "w wynikach widać, kto ile dał");
+  check(g.revealManual(), "wyniki czekają na gospodarza");
+  adv(g, 500);
+  check(g.r.phase === "reveal", "bez automatycznego przejścia");
+  g.next();
+  check(g.r.phase === "round" && g.r.round === 1 && g.r.task.sub === "write" && eq(g.r.task.tops, {}), "dalej: nowa runda z nowym zadaniem");
+  g.answer(A, { submit: ["Heat"] }, "pl"); g.answer(B, { submit: ["Alien"] }, "pl"); g.answer(C, { submit: ["Tenet"] }, "pl");
+  check(g.r.task.sub === "rate", "wszyscy wysłali: od razu ocenianie");
+  for (const p of [A, B, C]) for (const x of st(g, p).tops) if (!x.mine) g.answer(p, { rate: { idx: x.idx, stars: 4 } }, "pl");
+  check(g.r.phase === "reveal" && eq([A, B, C].map(p => p.history.at(-1)), [1400, 1400, 1400]), "remis: wszyscy wygrywają, finał x2");
+  g.next();
+  check(g.r.phase === "final" && A.score === 750 + 1400, "po ostatniej rundzie wyniki końcowe");
+}
+
+console.log("Topmaker: gospodarz kończy, zaokrąglanie, gracz offline, jeden gracz");
+{
+  let [g, [A, B, C]] = tmroom(3, { tm_time: -1 });
+  g.start(); let t = g.r.task;
+  g.answer(A, { submit: ["Heat"] }, "pl");
+  adv(g, 9999, ["B", "C"]);
+  check(g.r.task.sub === "write", "bez limitu i nie wszyscy wysłali: pisanie czeka (offline nie liczy się jako gotowy)");
+  g.answer(B, { submit: ["Alien"] }, "pl");
+  g.advance(g.r.players[g.r.host]);
+  check(t.sub === "rate", "gospodarz przechodzi do oceniania");
+  g.answer(A, { rate: { idx: t.order.indexOf(B.id), stars: 5 } }, "pl");
+  g.next();
+  check(g.r.phase === "reveal", "gospodarz kończy ocenianie przed czasem");
+  let rb = st(g, A).answer.tops.find(x => x.name === "B");
+  check(eq([rb.votes, rb.avg, rb.winner], [1, 5, true]), "liczą się tylko oddane głosy");
+
+  let ps9;
+  [g, ps9] = tmroom(9);
+  g.start();
+  g.answer(ps9[0], { submit: ["Heat"] }, "pl");
+  g.next();
+  ps9.slice(1).forEach((p, i) => g.answer(p, { rate: { idx: 0, stars: i === 0 ? 2 : 1 } }, "pl"));
+  const r1 = st(g, ps9[0]).answer.tops[0];
+  check(eq([r1.sum, r1.votes, r1.avg, r1.points], [9, 8, 1.13, 113 + 300]), "9/8 = 1.125 zaokrąglone w górę do 1.13 (113 pkt, tak samo jak w Pythonie)");
+
+  [g, [A]] = tmroom(1);
+  g.start();
+  g.answer(A, { submit: ["Heat"] }, "pl");
+  check(g.r.phase === "reveal" && A.score === 0, "jeden gracz: nie ma kogo oceniać, od razu wyniki (0 pkt)");
+
+  [g, [A, B]] = tmroom(2);
+  g.start();
+  g.next();
+  check(g.r.phase === "reveal" && eq(st(g, A).answer.tops, []), "nikt nic nie wpisał: runda bez topek");
+
+  [g, [A, B, C]] = tmroom(3);
+  g.start(); t = g.r.task;
+  g.answer(A, { submit: ["Heat"] }, "pl"); g.answer(B, { submit: ["Alien"] }, "pl"); g.answer(C, { submit: ["Tenet"] }, "pl");
+  g.answer(A, { rate: { idx: t.order.indexOf(B.id), stars: 5 } }, "pl");
+  g.answer(C, { rate: { idx: t.order.indexOf(B.id), stars: 1 } }, "pl");
+  delete g.r.players[C.id];
+  g.next();
+  rb = st(g, A).answer.tops.find(x => x.name === "B");
+  check(eq([rb.votes, rb.sum], [1, 5]), "głosy gracza, który wyszedł, nie liczą się");
 }
 
 console.log(`\nOK: ${OK} sprawdzeń`);

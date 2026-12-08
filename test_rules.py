@@ -818,6 +818,170 @@ check(r.phase == "reveal" and not t["success"], "porażka po czasie (1 z 3 odpow
 check((A["score"], B["score"], C["score"]) == (0, 0, 0) and all(p["history"][-1] == 0 for p in (A, B, C)),
       "porażka: nikt nie dostaje punktów (odpowiadający 0, pozostali 0)")
 
+print("Topmaker: lista zadań")
+import topmaker_tasks
+tk = topmaker_tasks.TASKS
+check(len(tk) >= 80 and len({x["id"] for x in tk}) == len(tk), f"zadań: {len(tk)}, identyfikatory unikalne")
+check(all(x["pl"] and x["en"] and x["cat"] for x in tk), "każde zadanie ma tekst PL i EN oraz kategorię")
+check(sorted(int(x["id"].split("-")[1]) for x in tk if x["cat"] == "year") == list(range(2000, 2027)), "27 zadań: każdy rok 2000-2026")
+check({"animated", "horror", "genre", "actor", "director", "decade", "range", "misc"} <= {x["cat"] for x in tk}, "są animacje, horrory, gatunki, aktorzy, reżyserzy, dekady, zakresy i inne")
+check(topmaker_tasks.js_source() == (HERE / "cloudflare/src/topmaker_tasks.js").read_text(encoding="utf-8"), "cloudflare/src/topmaker_tasks.js jest aktualny (python3 topmaker_tasks.py --write)")
+
+print("Topmaker: ustawienia i plan")
+TMPACK = {"id": "topmaker", "slug": "topmaker", "name": "Topmaker", "name_en": "Topmaker", "color": "#7A4DFF", "questions": [], "modes_off": ""}
+def tmroom(n=3, settings=None, rounds=2):
+    r = rooms.Room("TEST", dict(TMPACK), [], rounds, {"topmaker": {"ok": True}}, kind="topmaker")
+    ps = [r.add_player(x) for x in ["A", "B", "C", "D", "E", "F", "G", "H", "I"][:n]]
+    r.configure(settings=settings or {})
+    return r, ps
+d = rooms.norm_settings({"tm_time": 5, "tm_n": 1})
+check((d["tm_time"], d["tm_n"]) == (60, 3), "czas topki min. 60 s, miejsc min. 3")
+d = rooms.norm_settings({"tm_time": 99999, "tm_n": 99})
+check((d["tm_time"], d["tm_n"]) == (1800, 10), "czas topki max. 1800 s, miejsc max. 10")
+check(rooms.norm_settings({"tm_time": -1})["tm_time"] == -1 and rooms.norm_settings({"tm_time": "off"})["tm_time"] == -1, "bez limitu czasu")
+check((rooms.DEFAULTS["tm_time"], rooms.DEFAULTS["tm_n"]) == (300, 5), "domyślnie 5 minut i 5 miejsc")
+r, (A, B, C) = tmroom(3, {"tm_n": 4}, rounds=3)
+check(r.modes == ["topmaker"] and r.standalone(), "gra osobna: jeden tryb, bez trybów pakietu")
+r.start()
+ids = [x["task"]["id"] for x in r.plan]
+check(len(r.plan) == 3 and len(set(ids)) == 3 and all(x["mode"] == "topmaker" for x in r.plan), "3 rundy, różne zadania")
+check(r.plan[0]["dur"] == 300 and r.plan[0]["n"] == 4, "5 minut i 4 pola")
+s = r.state(A, "pl")
+check(s["mode"] == "topmaker" and s["sub"] == "write" and s["n"] == 4 and s["duration"] == 300 and not s["untimed"], "stan: pisanie z zegarem")
+check(s["task"]["text"] == r.plan[0]["task"]["pl"] and r.state(A, "en")["task"]["text"] == r.plan[0]["task"]["en"], "zadanie po polsku i angielsku")
+check(s["can_change"] and not r.state(B, "pl")["can_change"], "zmiana zadania tylko dla gospodarza")
+r2, _ = tmroom(2, {"tm_time": -1}); r2.start()
+check(r2.plan[0]["dur"] is None and r2.state(r2.players[r2.host], "pl")["untimed"], "bez limitu: gospodarz kończy pisanie")
+
+print("Topmaker: szkic, wysyłanie, zmiana zadania")
+r, (A, B, C) = tmroom(3, {"tm_n": 5})
+r.start(); t = r.task
+v0 = r.version
+check(r.answer(A, {"draft": ["  Heat ", "", "Se7en", "x" * 200]}, "pl") == {"ok": True}, "szkic zapisany")
+check(r.version == v0, "szkic nie podbija wersji (nic nie jest rozsyłane)")
+dr = r.state(A, "pl")["mine"]["draft"]
+check(dr == ["Heat", "", "Se7en", "x" * rooms.TM_ITEM_LEN, ""], "szkic przycięty i uzupełniony do 5 pól (puste miejsca zostają)")
+check(r.state(B, "pl")["mine"]["draft"] == [""] * 5, "cudzego szkicu nie widać")
+check(r.answer(A, {"submit": ["", "  "]}, "pl").get("reason") == "empty", "pusta topka nie przechodzi")
+check(r.answer(A, {"submit": ["Heat", "se7en", "Heat", "The Heat", "Alien", "Aliens", "Sześć"]}, "pl")["ok"], "wysłanie topki")
+check(len(t["tops"][A["id"]]) == 5, "powtórki odpadają, max 5 wpisów")
+check(t["tops"][A["id"]] == ["Heat", "se7en", "Alien", "Aliens", "Sześć"], "kolejność wpisów zachowana, bez powtórki")
+s = r.state(B, "pl")
+check(s["submitted"] == ["A"] and next(p for p in s["players"] if p["id"] == A["id"])["done"], "widać kto już wysłał")
+check(r.state(A, "pl")["mine"]["submitted"] and r.state(A, "pl")["mine"]["top"][0] == "Heat", "autor widzi swoją wysłaną topkę")
+r.answer(A, {"draft": ["zmiana"]}, "pl")
+check(t["tops"][A["id"]][0] == "Heat", "szkic po wysłaniu nic nie zmienia")
+check(not r.state(r.players[r.host], "pl")["can_change"] and r.answer(A, {"reroll": True}, "pl") == {"ok": False}, "po wysłaniu pierwszej topki zadania nie da się zmienić")
+r.answer(A, {"edit": True}, "pl")
+check(A["id"] not in t["tops"] and r.state(A, "pl")["mine"]["draft"][0] == "Heat", "popraw: topka wraca do szkicu")
+try:
+    r.answer(B, {"reroll": True}, "pl"); check(False, "gracz nie zmienia zadania")
+except PermissionError:
+    check(True, "gracz nie zmienia zadania")
+old = t["task"]["id"]; T[0] += 20
+check(r.answer(A, {"reroll": True}, "pl")["ok"] and t["task"]["id"] != old and abs(r.t0 - T[0]) < 1e-6 and t["drafts"] == {}, "losowanie innego zadania: nowe zadanie, czas od nowa, szkice czyste")
+check(r.answer(A, {"pick": "year-2020"}, "pl")["ok"] and t["task"]["id"] == "year-2020", "wybór z listy")
+check(r.answer(A, {"pick": "nie-ma"}, "pl") == {"ok": False} and t["task"]["id"] == "year-2020", "nieznane zadanie ignorowane")
+check(r.answer(A, {"custom": "  Najlepsze   filmy o psach "}, "pl")["ok"] and t["task"]["pl"] == "Najlepsze filmy o psach", "własne zadanie")
+
+print("Topmaker: koniec pisania, ocenianie, wyniki")
+r, (A, B, C) = tmroom(3, {"tm_time": 180, "tm_n": 5, "final_x": 2}, rounds=2)
+r.start(); t = r.task
+r.answer(A, {"submit": ["Heat", "Se7en"]}, "pl")
+r.answer(B, {"draft": ["Alien", "Aliens", ""]}, "pl")
+adv(r, 100, off=["C"])
+check(r.state(A, "pl")["sub"] == "write", "przed końcem czasu nadal pisanie")
+adv(r, 90)
+s = r.state(A, "pl")
+check(s["sub"] == "rate" and s["untimed"], "po czasie ocenianie, bez zegara")
+check(set(t["tops"]) == {A["id"], B["id"]} and t["tops"][B["id"]] == ["Alien", "Aliens"], "szkic gracza, który nie kliknął gotowe, staje się topką; pusty gracz bez topki")
+check(sorted(t["order"]) == sorted([A["id"], B["id"]]), "do oceny tylko dwie topki")
+check(all(set(x) == {"idx", "items", "mine", "stars"} for x in s["tops"]) and sum(1 for x in s["tops"] if x["mine"]) == 1, "topki anonimowe, jedna oznaczona jako moja")
+mine_idx = next(x["idx"] for x in s["tops"] if x["mine"])
+check(r.answer(A, {"rate": {"idx": mine_idx, "stars": 5}}, "pl") == {"ok": False}, "własnej topki nie oceniasz")
+try:
+    r.answer(A, {"rate": {"idx": 0, "stars": 9}}, "pl"); check(False, "gwiazdki 1-5")
+except ValueError:
+    check(True, "gwiazdki 1-5")
+try:
+    r.answer(A, {"rate": {"idx": 7, "stars": 3}}, "pl"); check(False, "zły indeks")
+except ValueError:
+    check(True, "zły indeks")
+check(r.answer(A, {"submit": ["spóźnione"]}, "pl").get("reason") == "late", "wysłanie po końcu pisania: reason late")
+def idx_of(pid): return t["order"].index(pid)
+sa, sb, sc = [r.state(p, "pl") for p in (A, B, C)]
+check(next(p for p in sc["players"] if p["id"] == C["id"])["done"] is False and sc["my_done"] is False, "C musi ocenić dwie cudze topki")
+r.answer(A, {"rate": {"idx": idx_of(B["id"]), "stars": 2}}, "pl")
+check(r.state(A, "pl")["my_done"], "A ocenił jedyną cudzą topkę")
+r.answer(B, {"rate": {"idx": idx_of(A["id"]), "stars": 5}}, "pl")
+r.answer(C, {"rate": {"idx": idx_of(A["id"]), "stars": 4}}, "pl")
+check(r.phase == "round", "ocenianie trwa, dopóki C nie oceni obu")
+r.answer(C, {"rate": {"idx": idx_of(B["id"]), "stars": 3}}, "pl")
+check(r.phase == "reveal", "wszyscy ocenili: koniec rundy")
+a = r.state(A, "pl")["answer"]
+ra = next(x for x in a["tops"] if x["name"] == "A"); rb = next(x for x in a["tops"] if x["name"] == "B")
+check((ra["sum"], ra["votes"], ra["avg"], ra["winner"]) == (9, 2, 4.5, True), "A: 5+4 = 9, średnia 4.5, wygrywa")
+check((rb["sum"], rb["votes"], rb["avg"], rb["winner"]) == (5, 2, 2.5, False), "B: 2+3 = 5, średnia 2.5")
+check(a["winners"] == ["A"] and a["tops"][0]["name"] == "A", "zwycięzca na pierwszym miejscu")
+check((ra["points"], rb["points"]) == (750, 250), "punkty: średnia x 100, +300 dla zwycięzcy")
+check([p["score"] for p in (A, B, C)] == [750, 250, 0] and [p["history"][-1] for p in (A, B, C)] == [750, 250, 0], "punkty trafiają na konta")
+check(sorted(map(tuple, ra["stars"])) == [("B", 5), ("C", 4)], "w wynikach widać, kto ile dał")
+check(r.reveal_manual(), "wyniki czekają na gospodarza")
+adv(r, 500)
+check(r.phase == "reveal", "bez automatycznego przejścia")
+r.next()
+check(r.phase == "round" and r.round == 1 and r.task["sub"] == "write" and r.task["tops"] == {}, "dalej: nowa runda z nowym zadaniem")
+r.answer(A, {"submit": ["Heat"]}, "pl"); r.answer(B, {"submit": ["Alien"]}, "pl"); r.answer(C, {"submit": ["Tenet"]}, "pl")
+check(r.task["sub"] == "rate", "wszyscy wysłali: od razu ocenianie")
+for p in (A, B, C):
+    for x in r.state(p, "pl")["tops"]:
+        if not x["mine"]:
+            r.answer(p, {"rate": {"idx": x["idx"], "stars": 4}}, "pl")
+check(r.phase == "reveal" and [p["history"][-1] for p in (A, B, C)] == [(400 + 300) * 2] * 3, "remis: wszyscy wygrywają, finał x2")
+r.next()
+check(r.phase == "final" and A["score"] == 750 + 1400, "po ostatniej rundzie wyniki końcowe")
+
+print("Topmaker: gospodarz kończy, zaokrąglanie, gracz offline, jeden gracz")
+r, (A, B, C) = tmroom(3, {"tm_time": -1})
+r.start(); t = r.task
+r.answer(A, {"submit": ["Heat"]}, "pl")
+adv(r, 9999, off=["B", "C"])
+check(r.task["sub"] == "write", "bez limitu i nie wszyscy wysłali: pisanie czeka (offline nie liczy się jako gotowy)")
+r.answer(B, {"submit": ["Alien"]}, "pl")
+r.advance(r.players[r.host])
+check(t["sub"] == "rate", "gospodarz przechodzi do oceniania")
+r.answer(A, {"rate": {"idx": t["order"].index(B["id"]), "stars": 5}}, "pl")
+r.next()
+check(r.phase == "reveal", "gospodarz kończy ocenianie przed czasem")
+ra = next(x for x in r.state(A, "pl")["answer"]["tops"] if x["name"] == "B")
+check((ra["votes"], ra["avg"], ra["winner"]) == (1, 5.0, True), "liczą się tylko oddane głosy")
+r.next()
+r, ps9 = tmroom(9)
+r.start(); t = r.task
+r.answer(ps9[0], {"submit": ["Heat"]}, "pl")
+r.next()
+for i, p in enumerate(ps9[1:]):
+    r.answer(p, {"rate": {"idx": 0, "stars": 2 if i == 0 else 1}}, "pl")
+r1 = r.state(ps9[0], "pl")["answer"]["tops"][0]
+check((r1["sum"], r1["votes"], r1["avg"], r1["points"]) == (9, 8, 1.13, 113 + 300), "9/8 = 1.125 zaokrąglone w górę do 1.13 (113 pkt, bez zaokrąglenia bankierskiego)")
+r, (A,) = tmroom(1)
+r.start()
+r.answer(A, {"submit": ["Heat"]}, "pl")
+check(r.phase == "reveal" and A["score"] == 0, "jeden gracz: nie ma kogo oceniać, od razu wyniki (0 pkt)")
+r, (A, B) = tmroom(2)
+r.start()
+r.next()
+check(r.phase == "reveal" and r.state(A, "pl")["answer"]["tops"] == [], "nikt nic nie wpisał: runda bez topek")
+r, (A, B, C) = tmroom(3)
+r.start(); t = r.task
+r.answer(A, {"submit": ["Heat"]}, "pl"); r.answer(B, {"submit": ["Alien"]}, "pl"); r.answer(C, {"submit": ["Tenet"]}, "pl")
+r.answer(A, {"rate": {"idx": t["order"].index(B["id"]), "stars": 5}}, "pl")
+r.answer(C, {"rate": {"idx": t["order"].index(B["id"]), "stars": 1}}, "pl")
+r.players.pop(C["id"])
+r.next()
+rb = next(x for x in r.state(A, "pl")["answer"]["tops"] if x["name"] == "B")
+check((rb["votes"], rb["sum"]) == (1, 5), "głosy gracza, który wyszedł, nie liczą się")
+
 # składnia frontendu — zepsuty i18n.js wyłącza całą stronę
 import subprocess, pathlib
 for name in ("static/i18n.js", "static/game.js", "static/admin.js", "static/rt.js"):

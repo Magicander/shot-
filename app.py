@@ -297,6 +297,9 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             out.append(custom)
             return self.json(out)
+        if method == "GET" and path == "/api/topmaker/tasks":
+            import topmaker_tasks
+            return self.json(topmaker_tasks.TASKS)
         if method == "GET" and path == "/api/most/status":
             import most
             key = bool(db.tmdb_key())
@@ -337,7 +340,12 @@ class Handler(BaseHTTPRequestHandler):
                 kind = "most"
             with rooms_lock:
                 code = new_code()
-                if kind == "most":
+                if kind == "topmaker":
+                    pack = {"id": "topmaker", "slug": "topmaker", "name": "Topmaker", "name_en": "Topmaker",
+                            "color": "#7A4DFF", "questions": [], "modes_off": ""}
+                    avail = {"topmaker": {"ok": True, "have": 1, "need": 1, "reason": None}}
+                    r = rooms[code] = Room(code, pack, [], int(d.get("rounds") or 2), avail, kind="topmaker")
+                elif kind == "most":
                     movies = []
                     seen = set()
                     for row in con.execute("SELECT * FROM packs ORDER BY sort, id"):
@@ -368,7 +376,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not any(v["ok"] for v in avail.values()):
                         raise ApiError(400, "Ten pakiet nie ma jeszcze gotowych filmów")
                     r = rooms[code] = Room(code, pack_data(con, pack), movies, int(d.get("rounds") or 10), avail)
-                if d.get("modes") and kind != "most":
+                if d.get("modes") and kind not in ("most", "topmaker"):
                     r.configure(modes=d["modes"])
                 if d.get("settings"):
                     r.configure(settings=d["settings"])
