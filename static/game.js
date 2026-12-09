@@ -330,6 +330,14 @@ function normTitleKey(s) {
   s = s.replace(/^(the|a|an) /, "").replace(/ (19|20)\d\d$/, "");
   return s.replace(/ /g, "");
 }
+function remakeClose(a, b) {
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) < 10 || Math.abs(a.length - b.length) > 1) return false;
+  if (a.startsWith(b) || b.startsWith(a) || a.endsWith(b) || b.endsWith(a)) return false;
+  let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  let j = 0; while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+  return Math.max(a.length, b.length) - i - j <= 1;
+}
 function remakeTags(items) {
   const rows = Array.isArray(items) ? items : [];
   const n = rows.length;
@@ -346,7 +354,9 @@ function remakeTags(items) {
   const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; };
   for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
     if (!keys[i].size || !keys[j].size) continue;
-    for (const k of keys[i]) { if (keys[j].has(k)) { union(i, j); break; } }
+    let hit = false;
+    for (const x of keys[i]) { for (const y of keys[j]) { if (remakeClose(x, y)) { hit = true; break; } } if (hit) break; }
+    if (hit) union(i, j);
   }
   const groups = new Map();
   for (let i = 0; i < n; i++) {
@@ -382,7 +392,7 @@ function remakeSuffix(o) {
   if (!tag) return "";
   const s = String(tag);
   const label = /^\d{4}$/.test(s) ? s : T(s);
-  return ` <span class="remake">(${esc(label)})</span>`;
+  return ` <span class="remake">${esc(label)}</span>`;
 }
 function titlesMode() {
   const v = (S && S.settings && S.settings.titles) || "ui";
@@ -415,7 +425,8 @@ function roundKey() {
   // Topmaker: klucz bez szkiców i cudzych głosów, żeby widok z polami nie przerysowywał się pod palcami
   if (S.mode === "topmaker") return ["tm", S.sub, S.task.id, S.rerolls || 0, S.mine ? S.mine.submitted : "", !!S.can_advance, S.my_done, (S.tops || []).length].join(",");
   const claims = (S.claims || []).map(c => c.pid + c.st + c.vote + c.can).join(";");
-  return [S.mode, S.stage, (S.cast || []).length, S.hint_year, S.sub, (S.found || []).length, JSON.stringify(S.mine ?? null),
+  const mm = me(), got = mm && mm.got ? "got" + mm.got.points + "." + (mm.got.stage ?? "") : "";   // moja zaliczona odpowiedź zmienia dok (pasek "Brawo"), więc musi zmieniać klucz
+  return [S.mode, S.stage, got, (S.cast || []).length, S.hint_year, S.sub, (S.found || []).length, JSON.stringify(S.mine ?? null),
     claims, S.can_claim, S.can_peek, !!S.solution, S.judge, S.turn, S.bid, (S.history || []).length, S.can_count, S.closing === null ? "" : "c",
     S.bidder, S.untimed, !!S.can_advance, S.holder, S.passes, S.misses, S.can_judge, S.buzzer, (S.locked || []).join(), (S.ready || []).length, (S.tries || []).length, S.timer_started, S.can_start_timer, S.can_verdict,
     S.can_start, S.can_stop, S.winner, S.rerolls || 0, !!S.can_reroll, (S.start && S.start.id) || "", (S.goal && S.goal.id) || "", (S.started_names || []).join(), (S.back_names || S.stopped_names || []).join()].join(",");
@@ -519,7 +530,9 @@ function settingsPanel() {
     grp(T("tytuły filmów"), T("Jak pokazywać nazwy w rundzie, w wynikach i w podpowiedziach."),
       seg("titles", [["ui", T("jak język gry")], ["pl", T("tylko polski")], ["en", T("tylko angielski")], ["both", T("polski i oryginał")]], c.titles || "ui", dis)),
     S.modes.includes("licytacja") ? grp(T("licytacja"), T("Gracze licytują po kolei. Timer puszcza przeciwnik, a po czasie pozostali oceniają, czy zadanie zostało zaliczone. Czas odpowiedzi: {n} s.", {n: c.lic_answer}),
-      `<div class="sub2"><span>${T("czas na odpowiedź")}</span>${seg("lic_answer", [20, 30, 45, 60].map(n => [n, sec(n)]), c.lic_answer, dis)}</div>
+      `<div class="sub2"><span>${T("odpowiadający")}</span>${seg("lic_input", [["type", T("wpisuje")], ["voice", T("mówi na głos")]], c.lic_input || "type", dis)}</div>
+       <p class="muted small-note licinput-note">${(c.lic_input || "type") === "voice" ? T("Odpowiadający tylko mówi. Pozostali słuchają i oceniają, a sędzia może odhaczać odpowiedzi z listy.") : T("Odpowiadający wpisuje tytuły, a gra sprawdza je z listą na żywo.")}</p>
+       <div class="sub2"><span>${T("czas na odpowiedź")}</span>${seg("lic_answer", [20, 30, 45, 60].map(n => [n, sec(n)]), c.lic_answer, dis)}</div>
        <div class="sub2"><span>${T("czas na turę")}</span>${seg("lic_bid", [5, 10, 15, 20].map(n => [n, sec(n)]), c.lic_bid, dis)}</div>`) : "",
     S.modes.includes("bomba") ? grp(T("Bomba"), T("Lont jest ukryty i losowy w każdej rundzie. Tykanie przyspiesza pod koniec, ale nikt nie zna dokładnego czasu. „Sprawdzam” zatrzymuje lont, żeby gospodarz mógł zweryfikować odpowiedź."),
       seg("bomb_fuse", [["short", T("krótki (15-30 s)")], ["normal", T("normalny (20-45 s)")], ["long", T("długi (35-60 s)")]], c.bomb_fuse || "normal", dis) +
@@ -790,6 +803,7 @@ function renderRound(v, keepInput) {
     let ysending = false;
     $("#yf").onsubmit = async e => { e.preventDefault(); const n = parseInt(y.value, 10); if (!(n >= 1880 && n <= 2100)) return toast(T("Podaj rok, np. 1984")); if (ysending) return; ysending = true; const yb = $("#yf button"); if (yb) yb.disabled = true; try { await guessAct({year:n}); } finally { ysending = false; if (yb) yb.disabled = false; } };
   }
+  v.querySelectorAll("[data-mark]").forEach(b => b.onclick = () => guessAct({mark: +b.dataset.mark}));
   if ((mode === "kolejnosc" || mode === "top") && !S.mine) {
     if (mode === "kolejnosc") v.querySelectorAll("[data-up],[data-dn]").forEach(b => b.onclick = () => {
       const i = +(b.dataset.up ?? b.dataset.dn), j = b.dataset.up !== undefined ? i - 1 : i + 1;
@@ -869,7 +883,11 @@ function renderAuction(m) {
       : waitBox(mine ? T("Czekasz na timer") : T("Czekamy"), T("Timer puszcza przeciwnik."));
     return [stage, dock];
   }
-  const foundList = (S.found || []).length
+  const checklist = S.can_count && (S.answers || []).length
+    ? `<div class="lic-check"><p class="muted small-note">${T("Odhaczaj odpowiedzi, które pada {name}. Lista jest widoczna tylko dla sędziego.", {name: esc(S.bidder_name)})}</p>
+       <ul class="found checklist">${S.answers.map(a => `<li><button type="button" class="${a.on ? "on" : ""}" data-mark="${a.i}" aria-pressed="${a.on ? "true" : "false"}">${esc(showTitle(a))}</button></li>`).join("")}</ul></div>`
+    : "";
+  const foundList = S.can_count && S.answers ? "" : (S.found || []).length
     ? `<ul class="found live">${S.found.map(f => `<li>${esc(showTitle(f) || f.title || f.pl_title || "")}</li>`).join("")}</ul>`
     : "";
   // HTTP poll serializes a missing vote as null (not undefined). Treat both as "not voted yet".
@@ -880,7 +898,7 @@ function renderAuction(m) {
   if (sub === "verdict") {
     const stage = `${stageHead}
       <p class="notice30 big">${T("Pozostali gracze decydują, czy {name} zaliczył zadanie (wymienił {n} odpowiedzi).", {name: esc(S.bidder_name), n: S.bid})}</p>
-      ${foundList}<ul class="results">${votes}</ul>${hist}</div>`;
+      ${checklist}${foundList}<ul class="results">${votes}</ul>${hist}</div>`;
     return [stage, voteDock()];
   }
   const stage = `${stageHead}
@@ -888,7 +906,7 @@ function renderAuction(m) {
       ? (S.can_type ? T("Wpisz tytuły. Masz {n} s. Jeśli zrobisz deklarację wcześniej, runda przejdzie do wyników.", {n: secs}) : T("Wymieniaj odpowiedzi na głos. Masz {n} s.", {n: secs}))
       : T("{name} wymienia odpowiedzi. Oceń, gdy usłyszysz dość — nie musisz czekać na koniec czasu.", {name: esc(S.bidder_name)})}</p>
     <div class="bigclock" id="bigclock"></div>
-    ${foundList}${hist}</div>`;
+    ${checklist}${foundList}${hist}</div>`;
   const dock = mine
     ? (S.can_type ? guessForm(T("Kolejny tytuł?")) : waitBox(T("Mów odpowiedzi na głos!"), T("Sprawdzający może kliknąć Poprawnie od razu.")))
     : voteDock();
@@ -1384,13 +1402,25 @@ function setupGuess(prev, focus, auction) {
     try {
       const r = await Promise.race([roomCall("guess", {text}), new Promise((_, no) => setTimeout(() => no(new Error(T("Coś poszło nie tak"))), 12000))]);
       clearPending();
-      if (r.correct) { if (auction) { G().value = ""; toast(T("Zaliczone: {t}", {t: r.title})); } if (!WS_MODE) { lastKey = ""; poll(); } }
+      if (r.correct) {
+        if (auction) { G().value = ""; toast(T("Zaliczone: {t}", {t: r.title})); }
+        // HTTP: dociągamy stan od razu. WS: stan zwykle przyszedł przed odpowiedzią i klucz widoku (z moim "got") już przerysował dok;
+        // gdyby jeszcze go nie było, prosimy serwer o rozesłanie, zamiast zostawiać pusty formularz
+        if (!WS_MODE) { lastKey = ""; poll(); } else if (!auction && !(me() && me().got)) refreshState();
+      }
       else if (r.recorded) { G().value = ""; toast(T("Zapisane: {t}", {t: r.title || text})); if (!WS_MODE) { lastKey = ""; poll(); } }
       else if (r.duplicate) { say(auction ? T("Ta odpowiedź już była.") : T("Ten film już był."), "bad"); G().select(); }
       else if (r.correct === false) { say(auction ? T("\"{text}\" nie ma na liście.", {text}) : T("Nie, to nie \"{text}\". Próbuj dalej.", {text}), "bad"); G().select(); }
       else if (r.reason === "late") { toast(T("Za późno na tę odpowiedź")); refreshState(); }
       else refreshState();      // serwer nic nie przyjął, ale też nie oznaczył błędu (np. stan się zmienił): odświeżamy bez straszenia komunikatem
-    } catch (e) { clearPending(); toast(e.message); }
+    } catch (e) {
+      clearPending();
+      // odpowiedź mogła zostać przyjęta mimo zerwanego gniazda lub spóźnionej odpowiedzi RPC: najpierw sprawdzamy stan, dopiero potem straszymy błędem
+      if (!auction && !(me() && me().got)) {
+        try { if (WS_MODE) { await Promise.race([rpc("state"), new Promise(r => setTimeout(r, 1500))]); } else { await poll(); } } catch {}
+      }
+      if (!(me() && me().got && !auction)) toast(e.message);
+    }
     finally { clearTimeout(pend); guessBusy = false; const b2 = $("#gf") && $("#gf").querySelector("button"); if (b2) b2.disabled = false; }
   };
   $("#gf").onsubmit = e => { e.preventDefault(); ac.classList.add("hidden"); submit(); };

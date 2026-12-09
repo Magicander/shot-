@@ -687,5 +687,11 @@ Object.assign(EN, {
   "gatunki": "genres",
   "aktorzy": "actors",
   "reżyserzy": "directors",
-  "inne": "other"
+  "inne": "other",
+  "odpowiadający": "answering player",
+  "wpisuje": "types",
+  "mówi na głos": "speaks aloud",
+  "Odpowiadający tylko mówi. Pozostali słuchają i oceniają, a sędzia może odhaczać odpowiedzi z listy.": "The answering player only speaks. The others listen and judge, and the judge can tick answers off the list.",
+  "Odpowiadający wpisuje tytuły, a gra sprawdza je z listą na żywo.": "The answering player types titles and the game checks them against the list live.",
+  "Odhaczaj odpowiedzi, które pada {name}. Lista jest widoczna tylko dla sędziego.": "Tick off the answers {name} says. Only the judge can see this list."
 });

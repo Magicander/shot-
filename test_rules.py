@@ -982,6 +982,76 @@ r.next()
 rb = next(x for x in r.state(A, "pl")["answer"]["tops"] if x["name"] == "B")
 check((rb["votes"], rb["sum"]) == (1, 5), "głosy gracza, który wyszedł, nie liczą się")
 
+print("remake: różne zapisy tego samego tytułu, Top i kolejność")
+tex = rooms.remake_tags([
+    {"id": 1, "title": "The Texas Chain Saw Massacre", "pl_title": "Teksańska masakra piłą mechaniczną", "year": 1974},
+    {"id": 2, "title": "The Texas Chainsaw Massacre", "pl_title": "", "year": 2003},
+    {"id": 3, "title": "Alien", "pl_title": "Obcy", "year": 1979},
+])
+check(tex == {1: "starszy", 2: "nowszy"}, "Teksańska masakra 1974/2003: starszy/nowszy mimo innej pisowni oryginału")
+check(rooms.remake_tags([
+    {"id": 1, "title": "Pet Sematary", "year": 1989}, {"id": 2, "title": "Pet Semetary", "year": 2019},
+]) == {1: "starszy", 2: "nowszy"}, "pisownia różniąca się o jedną literę też się paruje")
+check(rooms.remake_tags([
+    {"id": 1, "title": "Halloween", "year": 1978}, {"id": 2, "title": "Halloween II", "year": 1981},
+    {"id": 3, "title": "Scream", "year": 1996}, {"id": 4, "title": "Scream 2", "year": 1997},
+    {"id": 5, "title": "Ghostbusters", "year": 1984}, {"id": 6, "title": "Ghostbusters Afterlife", "year": 2021},
+]) == {}, "kontynuacje (dopisek na końcu) to nie remake")
+r, (A,) = room(1, modes=["top"])
+r.start()
+blank = {"aliases": [], "frames": [], "poster": None, "cast": [], "quotes": []}
+r.task["items"] = [
+    {**blank, "id": 21, "title": "The Fly", "pl_title": "Mucha", "year": 1958},
+    {**blank, "id": 22, "title": "Jaws", "pl_title": "Szczęki", "year": 1975},
+    {**blank, "id": 23, "title": "The Fly", "pl_title": "Mucha", "year": 1986},
+    {**blank, "id": 24, "title": "Alien", "pl_title": "Obcy", "year": 1979},
+    {**blank, "id": 25, "title": "Heat", "pl_title": "Gorączka", "year": 1995},
+]
+byt = {m["id"]: m for m in r.state(A, "pl")["items"]}
+check(byt[21].get("remake") == "starszy" and byt[23].get("remake") == "nowszy" and not byt[22].get("remake"), "Top: remake'i też mają starszy/nowszy")
+r.end_round()
+byr = {m["id"]: m for m in r.state(A, "pl")["answer"]["items"]}
+check(byr[21].get("remake") == "starszy" and byr[23].get("remake") == "nowszy", "Top, wyniki: starszy/nowszy")
+
+print("licytacja: odpowiadający wpisuje albo mówi na głos")
+check(rooms.norm_settings({})["lic_input"] == "type" and rooms.norm_settings({"lic_input": "x"})["lic_input"] == "type"
+      and rooms.norm_settings({"lic_input": "voice"})["lic_input"] == "voice", "ustawienie lic_input: domyślnie wpisuje")
+def lic_ready(settings):
+    r, (A, B, C) = room(3, {"lic_bid": 10, "lic_answer": 30, **settings}, modes=["licytacja"])
+    r.start(); t = r.task
+    t["order"] = [A["id"], B["id"], C["id"]]
+    r.answer(A, {"bid": 2}, "pl"); r.answer(B, {"pass": True}, "pl"); r.answer(C, {"pass": True}, "pl")
+    r.answer(B, {"start_timer": True}, "pl")
+    return r, (A, B, C)
+r, (A, B, C) = lic_ready({})
+sa = r.state(A, "pl")
+check(sa["sub"] == "timed" and sa["can_type"] and sa["input_mode"] == "type" and not any(r.state(p, "pl")["can_count"] for p in (A, B, C)) and sa["answers"] is None,
+      "domyślnie: odpowiadający wpisuje, nikt nie dostaje listy do odhaczania")
+r, (A, B, C) = lic_ready({"lic_input": "voice"})
+sa, sb, sc = r.state(A, "pl"), r.state(B, "pl"), r.state(C, "pl")
+check(sa["input_mode"] == "voice" and not sa["can_type"] and not sa["can_count"] and sa["answers"] is None, "na głos: odpowiadający nie wpisuje i nie widzi listy")
+judges = [x for x in (sb, sc) if x["can_count"]]
+check(len(judges) == 1 and len(judges[0]["answers"]) == 6 and not any(a["on"] for a in judges[0]["answers"]), "na głos: sędzia widzi listę odpowiedzi do odhaczania")
+check(not r.answer(A, {"text": "Answer 0"}, "pl")["ok"], "na głos: wpisana odpowiedź jest odrzucona")
+J = B if sb["can_count"] else C
+check(r.answer(J, {"mark": 0}, "pl")["ok"] and r.state(J, "pl")["answers"][0]["on"] and r.state(A, "pl")["count"] == 1, "sędzia odhacza odpowiedź, licznik rośnie")
+check(r.answer(J, {"mark": 0}, "pl")["ok"] and not r.state(J, "pl")["answers"][0]["on"], "ponowne kliknięcie cofa odhaczenie")
+other = C if J is B else B
+check(not r.answer(A, {"mark": 1}, "pl")["ok"], "odpowiadający sam sobie nie odhacza")
+r.answer(J, {"mark": 0}, "pl"); r.answer(J, {"mark": 1}, "pl")
+adv(r, 4)
+check(r.phase == "reveal" and r.task["success"] and A["history"][-1] == 400 and B["history"][-1] == 0 and C["history"][-1] == 0,
+      "na głos: deklaracja odhaczona = sukces, 200 x 2 tylko dla odpowiadającego")
+r, (A, B, C) = lic_ready({"lic_input": "voice"})
+adv(r, 31)
+r.answer(B, {"verdict": False}, "pl"); r.answer(C, {"verdict": False}, "pl")
+check(r.phase == "reveal" and not r.task["success"] and all(p["history"][-1] == 0 for p in r.players.values()), "na głos: werdykt nie = 0 dla wszystkich")
+r, (A, B, C) = lic_ready({"lic_input": "voice"})
+r.answer(B, {"verdict": True}, "pl"); r.answer(C, {"verdict": True}, "pl")
+check(r.phase == "reveal" and r.task["success"] and A["history"][-1] == 400 and B["history"][-1] == 0, "na głos: werdykt tak = 200 x deklaracja tylko dla odpowiadającego")
+r, (A, B) = room(2, {"lic_input": "voice"}, modes=["licytacja"])
+check(r.cfg["lic_input"] == "voice", "ustawienie przechodzi przez configure")
+
 # składnia frontendu — zepsuty i18n.js wyłącza całą stronę
 import subprocess, pathlib
 for name in ("static/i18n.js", "static/game.js", "static/admin.js", "static/rt.js"):

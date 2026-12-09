@@ -80,7 +80,7 @@ VOICE_MODES = TITLE_MODES | {"licytacja"}   # tryby, w których można odpowiada
 JUDGE_GRACE = 15            # po końcu czasu sędzia ma jeszcze tyle sekund na rozstrzygnięcie zgłoszeń
 LIC_DONE_DELAY = 3          # licytacja na głos: chwila na cofnięcie ostatniego "+1" po osiągnięciu deklaracji
 DEFAULTS = {"time": 0, "mode_time": {}, "order": "mix", "per_mode": False, "mode_rounds": {},
-            "answer": "type", "mode_answer": {}, "judge": "rotate", "lic_answer": 30, "lic_bid": 10,
+            "answer": "type", "mode_answer": {}, "judge": "rotate", "lic_answer": 30, "lic_bid": 10, "lic_input": "type",
             "hints": True, "final_x": 1, "top_n": TOP_N, "top_own": TOP_OWN, "top_guess": TOP_GUESS,
             "most_time": MOST_TIME, "titles": "ui", "bomb_fuse": "normal", "buzz_answer": 8, "bomb_check": True,
             "tm_time": TM_TIME, "tm_n": TM_N}
@@ -149,6 +149,7 @@ def norm_settings(d):
         "judge": d.get("judge") if d.get("judge") in ("rotate", "host", "vote") else "rotate",
         "lic_answer": _int(d.get("lic_answer"), 10, 120, 30),
         "lic_bid": _int(d.get("lic_bid"), 5, 60, 10),
+        "lic_input": "voice" if d.get("lic_input") == "voice" else "type",     # Licytacja: odpowiadający wpisuje albo mówi na głos
         "hints": d.get("hints") is not False,
         "final_x": _int(d.get("final_x"), 1, 3, 1),
         "top_n": _int(d.get("top_n"), TOP_N_MIN, TOP_N_MAX, TOP_N),
@@ -467,6 +468,19 @@ def question_faces(q, catalog, limit=3):
     return out
 
 
+def remake_close(a, b):
+    """Dwa znormalizowane tytuły to ta sama franczyza w różnych wydaniach: identyczne albo różnią się o jedną literę
+    (Sematary/Cemetery odpada, ale 'saw'/'chain saw' normalizacja już sklei). Dopisek na końcu lub na początku
+    ('Halloween' vs 'Halloween II', 'Scream' vs 'Scream 2') to NIE remake, więc przedrostek i przyrostek odpadają."""
+    if a == b:
+        return True
+    if min(len(a), len(b)) < 10 or abs(len(a) - len(b)) > 1:
+        return False
+    if a.startswith(b) or b.startswith(a) or a.endswith(b) or b.endswith(a):
+        return False
+    return lev(a, b, 1) <= 1
+
+
 def remake_tags(items):
     """Etykiety dla remake'ów w jednej liście (Ułóż po kolei).
 
@@ -501,7 +515,7 @@ def remake_tags(items):
 
     for i in range(n):
         for j in range(i + 1, n):
-            if keys[i] and keys[j] and (keys[i] & keys[j]):
+            if keys[i] and keys[j] and (keys[i] & keys[j] or any(remake_close(x, y) for x in keys[i] for y in keys[j])):
                 union(i, j)
     groups = {}
     for i in range(n):
@@ -803,8 +817,9 @@ class Room:
 
     def is_voice(self, mode):
         # Odpowiedzi na głos przy zgadywaniu tytułów zostały usunięte.
-        # Licytacja ma osobne sędziowanie (timer od przeciwnika + werdykt).
-        return False
+        # Licytacja: ustawienie lic_input. "voice" = odpowiadający tylko mówi, a pozostali oceniają
+        # (timer od przeciwnika + werdykt, sędzia może odhaczać odpowiedzi z listy).
+        return mode == "licytacja" and self.cfg.get("lic_input") == "voice"
 
     # --- przebieg
     def start(self):
@@ -1831,7 +1846,7 @@ class Room:
                 self.lic_act(p["id"], raw)
                 return {"ok": True}
             if t["voice"]:
-                if not self.can_count(p):
+                if not self.can_count(p) or t.get("sub") not in ("timed", "verdict"):
                     return {"ok": False}
                 f = t["found"]
                 if "mark" in d:
@@ -1995,7 +2010,9 @@ class Room:
                     k = min(len(t["cast"]), int(el // t["step"]) + 1)
                     out.update(cast=t["cast"][:k], cast_total=len(t["cast"]), actor_seconds=t["step"])
             elif mode == "top":
-                items = [dict(self.mview(m, lang), img=self.thumb(m)) for m in t["items"]]
+                tags = remake_tags(t["items"])
+                items = [dict(self.mview(m, lang), img=self.thumb(m), **({"remake": tags[m["id"]]} if m["id"] in tags else {}))
+                         for m in t["items"]]
                 mine = (me and t.get("own" if t.get("sub") == "own" else "guess", {}).get(me["id"]))
                 target = (me and t.get("targets", {}).get(me["id"]))
                 out.update(sub=t.get("sub") or "own", items=items, mine=mine,
@@ -2097,6 +2114,8 @@ class Room:
                         left = round(t["type_end"] - now, 1)
                     has_list = bool(ans)
                     can_type = bool(me and me["id"] == t["bidder"] and sub == "timed" and not t.get("voice"))
+                    can_count = bool(me and sub in ("timed", "verdict") and self.can_count(me))
+                    marked = {f.get("i") for f in t.get("found") or [] if f.get("i") is not None}
                     out.update(sub=sub, bidder=t["bidder"], bidder_name=self.pname(t["bidder"]) or "?",
                                duration=t["dur"] if t.get("timer_started") else None,
                                left=left,
@@ -2106,7 +2125,9 @@ class Room:
                                verdicts=[{"id": pid, "name": self.pname(pid), "vote": (t.get("verdicts") or {}).get(pid)}
                                          for pid in (others or [])],
                                timer_by=self.pname(t.get("timer_by")),
-                               has_list=has_list, can_type=can_type,
+                               has_list=has_list, can_type=can_type, input_mode="voice" if t.get("voice") else "type",
+                               can_count=can_count,
+                               answers=[dict(self.fview(a, lang), i=k, on=k in marked) for k, a in enumerate(ans)] if can_count and t.get("voice") else None,
                                found=[self.fview(f, lang) for f in t.get("found") or []],
                                count=len(t.get("found") or []))
             elif mode == "bomba":
@@ -2175,7 +2196,9 @@ class Room:
                 ans["order"] = []
                 ans["marks"] = []
         if mode == "top":
-            by_id = {m["id"]: dict(self.mview(m, lang), img=self.thumb(m)) for m in t["items"]}
+            tags = remake_tags(t["items"])
+            by_id = {m["id"]: dict(self.mview(m, lang), img=self.thumb(m), **({"remake": tags[m["id"]]} if m["id"] in tags else {}))
+                     for m in t["items"]}
             def row(ids):
                 return [by_id[i] for i in ids if i in by_id]
             ans["items"] = [by_id[m["id"]] for m in t["items"]]

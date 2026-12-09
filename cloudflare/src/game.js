@@ -100,6 +100,7 @@ export function normSettings(d) {
     judge: ["rotate", "host", "vote"].includes(d.judge) ? d.judge : "rotate",
     lic_answer: toInt(d.lic_answer, 10, 120, 30),
     lic_bid: toInt(d.lic_bid, 5, 60, 10),
+    lic_input: d.lic_input === "voice" ? "voice" : "type",     // Licytacja: odpowiadający wpisuje albo mówi na głos
     hints: d.hints !== false,
     final_x: toInt(d.final_x, 1, 3, 1),
     top_n: toInt(d.top_n, TOP_N_MIN, TOP_N_MAX, TOP_N),
@@ -362,6 +363,13 @@ export function questionFaces(q, catalog, limit = 3) {
   return out;
 }
 
+export function remakeClose(a, b) {
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) < 10 || Math.abs(a.length - b.length) > 1) return false;
+  if (a.startsWith(b) || b.startsWith(a) || a.endsWith(b) || b.endsWith(a)) return false;
+  return lev(a, b, 1) <= 1;
+}
+
 export function remakeTags(items) {
   const rows = Array.isArray(items) ? items : [];
   const n = rows.length;
@@ -385,7 +393,9 @@ export function remakeTags(items) {
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
       if (!keys[i].size || !keys[j].size) continue;
-      for (const k of keys[i]) { if (keys[j].has(k)) { union(i, j); break; } }
+      let hit = false;
+      for (const x of keys[i]) { for (const y of keys[j]) { if (remakeClose(x, y)) { hit = true; break; } } if (hit) break; }
+      if (hit) union(i, j);
     }
   }
   const groups = new Map();
@@ -615,8 +625,9 @@ export class Game {
 
   isVoice(mode) {
     // Odpowiedzi na głos przy zgadywaniu tytułów zostały usunięte.
-    // Licytacja ma osobne sędziowanie (timer od przeciwnika + werdykt).
-    return false;
+    // Licytacja: ustawienie lic_input. "voice" = odpowiadający tylko mówi, a pozostali oceniają
+    // (timer od przeciwnika + werdykt, sędzia może odhaczać odpowiedzi z listy).
+    return mode === "licytacja" && this.cfg.lic_input === "voice";
   }
 
   start(opts = {}) {
@@ -1540,7 +1551,7 @@ export class Game {
         return { ok: true };
       }
       if (t.voice) {
-        if (!this.canCount(p)) return { ok: false };
+        if (!this.canCount(p) || !["timed", "verdict"].includes(t.sub)) return { ok: false };
         const f = t.found;
         if ("mark" in d) {
           const i = toInt(d.mark, 0, ans.length - 1, null);
@@ -1665,7 +1676,8 @@ export class Game {
         const k = (t.dur == null || !t.step) ? Math.min(t.cast.length, t.shown || 1) : Math.min(t.cast.length, Math.floor(el / t.step) + 1);
         Object.assign(out, { cast: t.cast.slice(0, k), cast_total: t.cast.length, actor_seconds: (t.dur == null || !t.step) ? null : t.step });
       } else if (mode === "top") {
-        const items = t.items.map(m => ({ ...Game.mview(m, lang), img: Game.thumb(m) }));
+        const tags = remakeTags(t.items);
+        const items = t.items.map(m => ({ ...Game.mview(m, lang), img: Game.thumb(m), ...(tags[m.id] ? { remake: tags[m.id] } : {}) }));
         const mine = me && (t[t.sub === "own" ? "own" : "guess"] || {})[me.id];
         const target = me && (t.targets || {})[me.id];
         Object.assign(out, { sub: t.sub || "own", items, mine,
@@ -1766,6 +1778,8 @@ export class Game {
           if (t.timer_started && t.type_end && sub === "timed") left = r1(t.type_end - n);
           const hasList = !!(ans && ans.length);
           const canType = !!(me && me.id === t.bidder && sub === "timed" && !t.voice);
+          const canCount = !!(me && (sub === "timed" || sub === "verdict") && this.canCount(me));
+          const marked = new Set((t.found || []).filter(f => f.i != null).map(f => f.i));
           Object.assign(out, {
             sub, bidder: t.bidder, bidder_name: this.pname(t.bidder) || "?",
             duration: t.timer_started ? t.dur : null,
@@ -1775,7 +1789,8 @@ export class Game {
             my_verdict: me && (t.verdicts || {})[me.id],
             verdicts: others.map(pid => ({ id: pid, name: this.pname(pid), vote: (t.verdicts || {})[pid] })),
             timer_by: this.pname(t.timer_by),
-            has_list: hasList, can_type: canType,
+            has_list: hasList, can_type: canType, input_mode: t.voice ? "voice" : "type", can_count: canCount,
+            answers: canCount && t.voice ? (ans || []).map((a, k) => ({ ...Game.fview(a, lang), i: k, on: marked.has(k) })) : null,
             found: (t.found || []).map(f => Game.fview(f, lang)),
             count: (t.found || []).length,
           });
@@ -1838,7 +1853,8 @@ export class Game {
       } else { ans.order = []; ans.marks = []; }
     }
     if (mode === "top") {
-      const byId = Object.fromEntries(t.items.map(m => [m.id, { ...Game.mview(m, lang), img: Game.thumb(m) }]));
+      const tags = remakeTags(t.items);
+      const byId = Object.fromEntries(t.items.map(m => [m.id, { ...Game.mview(m, lang), img: Game.thumb(m), ...(tags[m.id] ? { remake: tags[m.id] } : {}) }]));
       const row = ids => (ids || []).map(i => byId[i]).filter(Boolean);
       ans.items = t.items.map(m => byId[m.id]);
       ans.tops = [];

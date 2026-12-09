@@ -30,7 +30,7 @@ const st = (g, p) => g.state(p, "pl");
 let A, B, C, t;
 
 console.log("ustawienia");
-const DEF = { time: 0, mode_time: {}, order: "mix", per_mode: false, mode_rounds: {}, answer: "type", mode_answer: {}, judge: "rotate", lic_answer: 30, lic_bid: 10, hints: true, final_x: 1, top_n: 5, top_own: 45, top_guess: 45, most_time: 90, titles: "ui", bomb_fuse: "normal", buzz_answer: 8, bomb_check: true, tm_time: 300, tm_n: 5 };
+const DEF = { time: 0, mode_time: {}, order: "mix", per_mode: false, mode_rounds: {}, answer: "type", mode_answer: {}, judge: "rotate", lic_answer: 30, lic_bid: 10, lic_input: "type", hints: true, final_x: 1, top_n: 5, top_own: 45, top_guess: 45, most_time: 90, titles: "ui", bomb_fuse: "normal", buzz_answer: 8, bomb_check: true, tm_time: 300, tm_n: 5 };
 check(eq(normSettings({}), DEF), "domyślne ustawienia");
 let d = normSettings({ time: 5, mode_time: { kadry: 500, licytacja: 40, xx: 3 }, order: "fixed", answer: "voice", mode_answer: { rok: "voice", zoom: "type" }, judge: "vote", lic_answer: 999, lic_bid: 1, final_x: 7, hints: false, mode_rounds: { rok: 50 } });
 check(d.time === 10 && eq(d.mode_time, { kadry: 120 }), "czas przycięty do 10..120, licytacja bez nadpisania");
@@ -943,6 +943,73 @@ console.log("Topmaker: gospodarz kończy, zaokrąglanie, gracz offline, jeden gr
   g.next();
   rb = st(g, A).answer.tops.find(x => x.name === "B");
   check(eq([rb.votes, rb.sum], [1, 5]), "głosy gracza, który wyszedł, nie liczą się");
+}
+
+console.log("remake: różne zapisy tego samego tytułu, Top i kolejność");
+check(eq(remakeTags([
+  { id: 1, title: "The Texas Chain Saw Massacre", pl_title: "Teksańska masakra piłą mechaniczną", year: 1974 },
+  { id: 2, title: "The Texas Chainsaw Massacre", pl_title: "", year: 2003 },
+  { id: 3, title: "Alien", pl_title: "Obcy", year: 1979 },
+]), { 1: "starszy", 2: "nowszy" }), "Teksańska masakra 1974/2003: starszy/nowszy mimo innej pisowni oryginału");
+check(eq(remakeTags([{ id: 1, title: "Pet Sematary", year: 1989 }, { id: 2, title: "Pet Semetary", year: 2019 }]), { 1: "starszy", 2: "nowszy" }), "pisownia różniąca się o jedną literę też się paruje");
+check(eq(remakeTags([
+  { id: 1, title: "Halloween", year: 1978 }, { id: 2, title: "Halloween II", year: 1981 },
+  { id: 3, title: "Scream", year: 1996 }, { id: 4, title: "Scream 2", year: 1997 },
+  { id: 5, title: "Ghostbusters", year: 1984 }, { id: 6, title: "Ghostbusters Afterlife", year: 2021 },
+]), {}), "kontynuacje (dopisek na końcu) to nie remake");
+{
+  let g, A;
+  [g, [A]] = room(1, {}, ["top"]);
+  g.start();
+  const blank = { aliases: [], frames: [], poster: null, cast: [], quotes: [] };
+  g.r.task.items = [
+    { ...blank, id: 21, title: "The Fly", pl_title: "Mucha", year: 1958 },
+    { ...blank, id: 22, title: "Jaws", pl_title: "Szczęki", year: 1975 },
+    { ...blank, id: 23, title: "The Fly", pl_title: "Mucha", year: 1986 },
+    { ...blank, id: 24, title: "Alien", pl_title: "Obcy", year: 1979 },
+    { ...blank, id: 25, title: "Heat", pl_title: "Gorączka", year: 1995 },
+  ];
+  const byt = Object.fromEntries(st(g, A).items.map(m => [m.id, m]));
+  check(byt[21].remake === "starszy" && byt[23].remake === "nowszy" && !byt[22].remake, "Top: remake'i też mają starszy/nowszy");
+  g.endRound();
+  const byr = Object.fromEntries(st(g, A).answer.items.map(m => [m.id, m]));
+  check(byr[21].remake === "starszy" && byr[23].remake === "nowszy", "Top, wyniki: starszy/nowszy");
+}
+
+console.log("licytacja: odpowiadający wpisuje albo mówi na głos");
+check(normSettings({}).lic_input === "type" && normSettings({ lic_input: "x" }).lic_input === "type" && normSettings({ lic_input: "voice" }).lic_input === "voice", "ustawienie lic_input: domyślnie wpisuje");
+{
+  const licReady = settings => {
+    const [g, [A, B, C]] = room(3, { lic_bid: 10, lic_answer: 30, ...settings }, ["licytacja"]);
+    g.start(); const t = g.r.task;
+    t.order = [A.id, B.id, C.id];
+    g.answer(A, { bid: 2 }, "pl"); g.answer(B, { pass: true }, "pl"); g.answer(C, { pass: true }, "pl");
+    g.answer(B, { start_timer: true }, "pl");
+    return [g, [A, B, C]];
+  };
+  let [g, [A, B, C]] = licReady({});
+  let sa = st(g, A);
+  check(sa.sub === "timed" && sa.can_type && sa.input_mode === "type" && ![A, B, C].some(p => st(g, p).can_count) && sa.answers == null, "domyślnie: odpowiadający wpisuje, nikt nie dostaje listy do odhaczania");
+  [g, [A, B, C]] = licReady({ lic_input: "voice" });
+  sa = st(g, A); const sb = st(g, B), sc = st(g, C);
+  check(sa.input_mode === "voice" && !sa.can_type && !sa.can_count && sa.answers == null, "na głos: odpowiadający nie wpisuje i nie widzi listy");
+  const judges = [sb, sc].filter(x => x.can_count);
+  check(judges.length === 1 && judges[0].answers.length === 6 && !judges[0].answers.some(a => a.on), "na głos: sędzia widzi listę odpowiedzi do odhaczania");
+  check(!g.answer(A, { text: "Answer 0" }, "pl").ok, "na głos: wpisana odpowiedź jest odrzucona");
+  const J = sb.can_count ? B : C;
+  check(g.answer(J, { mark: 0 }, "pl").ok && st(g, J).answers[0].on && st(g, A).count === 1, "sędzia odhacza odpowiedź, licznik rośnie");
+  check(g.answer(J, { mark: 0 }, "pl").ok && !st(g, J).answers[0].on, "ponowne kliknięcie cofa odhaczenie");
+  check(!g.answer(A, { mark: 1 }, "pl").ok, "odpowiadający sam sobie nie odhacza");
+  g.answer(J, { mark: 0 }, "pl"); g.answer(J, { mark: 1 }, "pl");
+  adv(g, 4);
+  check(g.r.phase === "reveal" && g.r.task.success && A.history.at(-1) === 400 && B.history.at(-1) === 0 && C.history.at(-1) === 0, "na głos: deklaracja odhaczona = sukces, 200 x 2 tylko dla odpowiadającego");
+  [g, [A, B, C]] = licReady({ lic_input: "voice" });
+  adv(g, 31);
+  g.answer(B, { verdict: false }, "pl"); g.answer(C, { verdict: false }, "pl");
+  check(g.r.phase === "reveal" && !g.r.task.success && Object.values(g.r.players).every(p => p.history.at(-1) === 0), "na głos: werdykt nie = 0 dla wszystkich");
+  [g, [A, B, C]] = licReady({ lic_input: "voice" });
+  g.answer(B, { verdict: true }, "pl"); g.answer(C, { verdict: true }, "pl");
+  check(g.r.phase === "reveal" && g.r.task.success && A.history.at(-1) === 400 && B.history.at(-1) === 0, "na głos: werdykt tak = 200 x deklaracja tylko dla odpowiadającego");
 }
 
 console.log(`\nOK: ${OK} sprawdzeń`);

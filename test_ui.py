@@ -30,6 +30,12 @@ sha0 = hashlib.sha256(orig.read_bytes()).hexdigest()
 tmp = Path(tempfile.mkdtemp(prefix="kadr-ui-"))
 dbcopy = tmp / "quiz.db"
 shutil.copy(orig, dbcopy)
+_c = sqlite3.connect(dbcopy)
+_c.execute("INSERT INTO packs(id, slug, name, description, color, sort, name_en, description_en) VALUES (9, 'remaki', 'Remaki', 'test', '#7A4DFF', 9, 'Remakes', 'test')")
+for _t, _pl, _y in (("The Texas Chain Saw Massacre", "Teksańska masakra piłą mechaniczną", 1974), ("The Texas Chainsaw Massacre", "", 2003),
+                    ("Alien", "Obcy", 1979), ("Jaws", "Szczęki", 1975)):
+    _c.execute("INSERT INTO movies(pack_id, title, year, status, pl_title) VALUES (9, ?, ?, 'ok', ?)", (_t, _y, _pl))
+_c.commit(); _c.close()
 with socket.socket() as s:
     s.bind(("127.0.0.1", 0)); PORT = s.getsockname()[1]
 BASE = f"http://127.0.0.1:{PORT}"
@@ -42,6 +48,23 @@ def api(path, body=None):
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read())
+
+
+WSBASE = os.environ.get("WS_BASE", "http://127.0.0.1:8788")
+
+
+def api_at(base, path, body=None):
+    req = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read())
+
+
+def ws_up():
+    try:
+        api_at(WSBASE, "/api/packs"); return True
+    except Exception:
+        return False
 
 
 def mkroom(modes, name="Ala", players=("Bob",), **extra):
@@ -147,6 +170,149 @@ try:
         check(not page.query_selector(".toast"), "poprawna odpowiedź bez komunikatu o błędzie")
         shot(page, "odpowiedz-przyjeta.png")
         ctx.close()
+
+        print("kadry: poprawna odpowiedź od razu pokazuje pasek Brawo, bez fałszywego błędu")
+        con_ro = sqlite3.connect(f"file:{dbcopy}?mode=ro", uri=True)
+        title_of = lambda fid: con_ro.execute("SELECT m.title FROM frames f JOIN movies m ON m.id=f.movie_id WHERE f.id=?", (fid,)).fetchone()[0]
+        VIEWS = (("desktop", {"viewport": {"width": 1280, "height": 800}}),
+                 ("mobile", {"viewport": {"width": 390, "height": 780}, "device_scale_factor": 2, "is_mobile": True, "has_touch": True}))
+
+        def sign(ctx, code, who, name):
+            ctx.add_init_script(f"localStorage.setItem('kadr_room_{code}', JSON.stringify({json.dumps({'pid': who['pid'], 'token': who['token']})}));"
+                                f"localStorage.setItem('kadr_name','{name}');")
+
+        def answer_flow(label, base, mode, ctxargs, lose_reply=False):
+            """Ala odpowiada poprawnie, Bob (otwarty w drugiej przeglądarce) jeszcze nie: runda trwa dalej."""
+            a = api_at(base, "/api/rooms", {"pack_id": 1, "rounds": 2, "modes": [mode], "name": "Ala"})
+            b = api_at(base, f"/api/rooms/{a['code']}/join", {"name": "Bob"})
+            code = a["code"]
+            ctx = browser.new_context(locale="pl-PL", **ctxargs); sign(ctx, code, a, "Ala")
+            bctx = browser.new_context(locale="pl-PL", viewport={"width": 800, "height": 600}); sign(bctx, code, b, "Bob")
+            bpage = bctx.new_page(); bpage.goto(f"{base}/r/{code}")
+            page = ctx.new_page(); page.goto(f"{base}/r/{code}")
+            page.wait_for_selector("#start", timeout=8000); bpage.wait_for_selector("#view", timeout=8000)
+            page.wait_for_function("S && S.players && S.players.length === 2 && S.players.every(p => p.online)", timeout=8000)
+            page.click("#start")
+            page.wait_for_selector("#g", timeout=8000)
+            fid = page.evaluate("S.frames ? S.frames[S.stage] : +S.img.match(/frame\\/(\\d+)/)[1]")
+            title = title_of(fid)
+            if lose_reply:
+                # odpowiedź serwera ginie po drodze (zerwane gniazdo, spóźniona odpowiedź), a stan i tak dochodzi
+                page.evaluate("""() => { const o = window.rpc; window.rpc = async (a, b) => { const r = await o(a, b);
+                  if (a === 'guess') throw new Error('Coś poszło nie tak'); return r; }; }""")
+            t0 = time.time()
+            page.fill("#g", title); page.press("#g", "Enter")
+            page.wait_for_selector(".gotit", timeout=3000)
+            dt = time.time() - t0
+            page.wait_for_timeout(1700 if lose_reply else 400)
+            fb = (page.text_content("#fb") or "") if page.query_selector("#fb") else ""
+            check(page.query_selector(".gotit b") and "Brawo" in page.text_content(".gotit b"), f"{label}: pasek Brawo, zgadłeś ({dt:.2f} s)")
+            check(not page.query_selector(".toast") and "nie" not in fb.lower(), f"{label}: pod polem nie ma błędu ({fb or 'pusto'})")
+            check(page.evaluate("S.players.find(p => p.id === S.me).got.points") > 0, f"{label}: punkty na tablicy")
+            check(page.evaluate("S.phase") == "round", f"{label}: Bob jeszcze gra, runda trwa")
+            if SHOTS:
+                shot(page, f"kadr-brawo-{label}.png")
+            ctx.close(); bctx.close()
+
+        for label, ctxargs in VIEWS:
+            answer_flow(f"HTTP {label}", BASE, "kadry", ctxargs)
+        if ws_up():
+            for label, ctxargs in VIEWS:
+                answer_flow(f"WS {label} kadry", WSBASE, "kadry", ctxargs)
+            answer_flow("WS mobile kadry, odpowiedź RPC zgubiona", WSBASE, "kadry", VIEWS[1][1], lose_reply=True)
+        else:
+            print("  SKIP: brak wrangler dev na " + WSBASE + " (tryb WebSocket nie sprawdzony; uruchom `npx wrangler dev --port 8788` w cloudflare/)")
+        # to samo dla trybów z polem na tytuł: klucz widoku musi zawierać moją zaliczoną odpowiedź
+        keys = page_keys = None
+        ctx = browser.new_context(locale="pl-PL", viewport={"width": 800, "height": 600}); pg = ctx.new_page(); pg.goto(BASE + "/")
+        pg.wait_for_function("typeof roundKey === 'function'")
+        res = pg.evaluate("""() => { const out = {}; const base = {phase: 'round', round: 1, me: 'a', players: [{id: 'a', got: null}], pack: {id: 1}};
+          for (const mode of ['kadry', 'zoom', 'plakat', 'aktorzy']) {
+            S = {...base, mode, stage: 0}; const k1 = roundKey();
+            S = {...base, mode, stage: 0, players: [{id: 'a', got: {points: 500, stage: 0}}]}; out[mode] = k1 !== roundKey(); }
+          return out; }""")
+        check(all(res.values()), f"klucz widoku zmienia się po zaliczeniu we wszystkich trybach z polem na tytuł ({res})")
+        ctx.close()
+
+        print("Ułóż po kolei: starszy / nowszy przy tym samym tytule")
+        for label, ctxargs in VIEWS:
+            r = api("/api/rooms", {"pack_id": 9, "rounds": 1, "modes": ["kolejnosc"], "name": "Ala"})
+            ctx, page = open_player(browser, ctxargs, r["code"], r)
+            call(r["code"], r, "start")
+            page.wait_for_selector(".orderlist .ot", timeout=8000)
+            labs = page.evaluate("[...document.querySelectorAll('.orderlist .ot')].map(e => [e.innerText.replace(/\\s+/g, ' ').trim(), e.querySelector('.remake') && e.querySelector('.remake').innerText])")
+            tex = [l for l in labs if "Texas" in l[0] or "Teksa" in l[0]]
+            check(len(tex) == 2 and sorted(l[1] for l in tex) == ["nowszy", "starszy"], f"{label}: w trakcie układania oba Teksasy mają etykietę ({tex})")
+            check(all(l[1] is None for l in labs if l not in tex), f"{label}: inne filmy bez etykiety")
+            check(page.evaluate("[...document.querySelectorAll('.orderlist .remake')].every(e => { const r = e.getBoundingClientRect(); return r.right <= window.innerWidth && r.width > 20; })"), f"{label}: etykiety mieszczą się na ekranie")
+            shot(page, f"starszy-nowszy-{label}.png")
+            page.click("#osend")
+            page.wait_for_selector(".cmp-list", timeout=8000)
+            rev = page.evaluate("[...document.querySelectorAll('.cmp-list .ot')].map(e => e.querySelector('.remake') && e.querySelector('.remake').innerText).filter(Boolean)")
+            check(sorted(rev) == ["nowszy", "nowszy", "starszy", "starszy"], f"{label}: wyniki: etykiety w obu kolumnach ({rev})")
+            shot(page, f"starszy-nowszy-wyniki-{label}.png")
+            ctx.close()
+        # po angielsku
+        r = api("/api/rooms?lang=en", {"pack_id": 9, "rounds": 1, "modes": ["kolejnosc"], "name": "Ala"})
+        ctx = browser.new_context(locale="en-US", viewport={"width": 1280, "height": 800}); sign(ctx, r["code"], r, "Ala")
+        page = ctx.new_page(); page.goto(f"{BASE}/r/{r['code']}?lang=en")
+        call(r["code"], r, "start")
+        page.wait_for_selector(".orderlist .ot", timeout=8000)
+        en = page.evaluate("[...document.querySelectorAll('.orderlist .remake')].map(e => e.innerText).sort()")
+        check(en == ["newer", "older"], f"EN: older / newer ({en})")
+        ctx.close()
+
+        print("licytacja: ustawienie wpisuje / mówi na głos")
+        for label, ctxargs in VIEWS:
+            host, (bob, cat) = mkroom(["licytacja"], players=("Bob", "Cyp"))
+            code = host["code"]
+            ctx, page = open_player(browser, ctxargs, code, host)
+            page.wait_for_selector("[data-set=lic_input]", timeout=8000)
+            check(page.get_attribute("[data-set=lic_input][data-v=type]", "aria-pressed") == "true", f"{label}: domyślnie odpowiadający wpisuje")
+            shot(page, f"licytacja-ustawienie-wpisuje-{label}.png")
+            page.click("[data-set=lic_input][data-v=voice]")
+            page.wait_for_function("S.settings.lic_input === 'voice'", timeout=5000)
+            check(page.get_attribute("[data-set=lic_input][data-v=voice]", "aria-pressed") == "true", f"{label}: wybrano mówi na głos")
+            shot(page, f"licytacja-ustawienie-glos-{label}.png")
+            page.reload(); page.wait_for_selector("[data-set=lic_input]", timeout=8000)
+            check(page.get_attribute("[data-set=lic_input][data-v=voice]", "aria-pressed") == "true", f"{label}: ustawienie zostaje po odświeżeniu")
+            check(api(f"/api/rooms/{code}?pid={host['pid']}&token={host['token']}")["settings"]["lic_input"] == "voice", f"{label}: ustawienie zapisane na serwerze")
+            call(code, host, "start")
+            people = {host["pid"]: host, bob["pid"]: bob, cat["pid"]: cat}
+            get = lambda who=host: api(f"/api/rooms/{code}?pid={who['pid']}&token={who['token']}")
+            act = lambda pid, **kw: api(f"/api/rooms/{code}/guess", {"pid": pid, "token": people[pid]["token"], **kw})
+            st = get()
+            act(st["turn"], bid=2)
+            for _ in range(2):
+                st = get()
+                if st.get("sub") != "bid":
+                    break
+                act(st["turn"], **{"pass": True})
+            st = get(); bidder = st["bidder"]
+            others = [p for p in people if p != bidder]
+            act(others[0], start_timer=True)
+            judge = next(p for p in others if get(people[p])["can_count"])
+            # widok odpowiadającego: bez pola do wpisywania
+            bctx, bpage = open_player(browser, ctxargs, code, people[bidder])
+            bpage.wait_for_selector(".gotit.wait-box", timeout=8000)
+            check(bpage.query_selector("#g") is None and "głos" in bpage.text_content(".gotit"), f"{label}: odpowiadający nie ma pola do wpisywania, tylko 'Mów odpowiedzi na głos'")
+            shot(bpage, f"licytacja-glos-odpowiadajacy-{label}.png")
+            jctx, jpage = open_player(browser, ctxargs, code, people[judge])
+            jpage.wait_for_selector(".checklist button", timeout=8000)
+            n = jpage.locator(".checklist button").count()
+            check(n >= 2 and jpage.query_selector("#vyes") is not None, f"{label}: sędzia widzi listę ({n}) i przyciski Poprawnie / Źle")
+            jpage.click(".checklist button >> nth=0")
+            jpage.wait_for_function("document.querySelector('.checklist button.on')", timeout=5000)
+            check(get(people[judge])["count"] == 1, f"{label}: odhaczenie liczy się na serwerze")
+            shot(jpage, f"licytacja-glos-sedzia-{label}.png")
+            jpage.click("#vyes")
+            for o in others:
+                if o != judge:
+                    act(o, verdict=True)
+            st = get()
+            check(st["phase"] == "reveal" and {p["id"]: p["score"] for p in st["players"]}[bidder] == 400, f"{label}: sukces na głos: 200 x 2 dla odpowiadającego")
+            for c in (ctx, bctx, jctx):
+                c.close()
 
         print("licytacja: punkty tylko dla odpowiadającego")
         for verdict in (False, True):
