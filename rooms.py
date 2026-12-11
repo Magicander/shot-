@@ -48,13 +48,16 @@ def example_label(a):
 
 # Bomba: ukryty, losowy lont (s) zależnie od ustawienia; punkty
 BOMB_FUSE = {"short": (15, 30), "normal": (20, 45), "long": (35, 60)}
-BOMB_SURVIVE = 500          # po wybuchu każdy poza trzymającym bombę
-BOMB_ANSWER = 100           # za każdą odpowiedź zaliczoną przez gospodarza
-BOMB_DEBOUNCE = 0.6         # podwójne kliknięcie "dobra" nie przerzuca bomby dwa razy
+BOMB_SURVIVE = 500          # po wybuchu drugi gracz z bombą (nie trzymający, nie sędzia)
+BOMB_ANSWER = 100           # za każdą odpowiedź zaliczoną przez sędziego
+BOMB_MIN_PLAYERS = 3        # dwóch graczy z bombą + sędzia
+BOMB_JOIN_SECONDS = 15      # tyle czas na "Dołącz"; potem brakujących dolosowujemy
+BOMB_LEAVE_GRACE = 10       # tyle sekund brak gracza z bombą (albo sędziego) musi trwać, zanim runda zostanie przerwana
 # Hot buzz: fragment muzyki, buzzer, czas na wpisanie tytułu
 BUZZ_MIN_MUSIC = 5          # tryb dostępny od tylu filmów z muzyką
 BUZZ_LEAD = 1.0             # muzyka startuje chwilę po kliknięciu, żeby wszyscy zaczęli równo
-BUZZ_MAX, BUZZ_MIN = 1000, 500
+BUZZ_POINTS = 500           # stała nagroda za pierwszą dobrą odpowiedź, bez względu na moment buzzera
+TITLE_MAX = {"zoom": 500, "plakat": 500}   # Zoom i Plakat: max punktów, liniowo do 30% (150) pod koniec
 CLIP_DEFAULT = 25
 
 
@@ -82,7 +85,7 @@ LIC_DONE_DELAY = 3          # licytacja na głos: chwila na cofnięcie ostatnieg
 DEFAULTS = {"time": 0, "mode_time": {}, "order": "mix", "per_mode": False, "mode_rounds": {},
             "answer": "type", "mode_answer": {}, "judge": "rotate", "lic_answer": 30, "lic_bid": 10, "lic_input": "type",
             "hints": True, "final_x": 1, "top_n": TOP_N, "top_own": TOP_OWN, "top_guess": TOP_GUESS,
-            "most_time": MOST_TIME, "titles": "ui", "bomb_fuse": "normal", "buzz_answer": 8, "bomb_check": True,
+            "most_time": MOST_TIME, "titles": "ui", "bomb_fuse": "normal", "buzz_answer": 8,
             "tm_time": TM_TIME, "tm_n": TM_N}
 
 
@@ -159,7 +162,6 @@ def norm_settings(d):
         "titles": titles,
         "bomb_fuse": d.get("bomb_fuse") if d.get("bomb_fuse") in BOMB_FUSE else "normal",
         "buzz_answer": _int(d.get("buzz_answer"), 4, 20, 8),
-        "bomb_check": d.get("bomb_check") is not False,
         "tm_time": phase_limit(d.get("tm_time"), 60, 1800, TM_TIME),
         "tm_n": _int(d.get("tm_n"), TM_N_MIN, TM_N_MAX, TM_N),
     }
@@ -763,7 +765,8 @@ class Room:
         if self.phase not in ("lobby", "final"):
             return
         if modes is not None:
-            chosen = list(dict.fromkeys(k for k in modes if k in MODES and self.avail.get(k, {}).get("ok")))
+            live = self.live_avail()
+            chosen = list(dict.fromkeys(k for k in modes if k in MODES and live.get(k, {}).get("ok")))
             if chosen:
                 self.modes = chosen          # kolejność gospodarza (ważna przy order="fixed")
         if rounds is not None:
@@ -776,6 +779,21 @@ class Room:
                     self.modes = [k for k in self.modes if self.avail.get(k, {}).get("ok")] or                                  [k for k in MODES if self.avail.get(k, {}).get("ok")]
         self.version += 1
 
+    def live_avail(self):
+        """Dostępność trybów z uwzględnieniem liczby graczy: Bomba wymaga trzech (dwóch z bombą i sędziego)."""
+        av = dict(self.avail)
+        if "bomba" in av and not self.standalone():
+            n = len(self.online_ids())
+            if av["bomba"].get("ok") and n < BOMB_MIN_PLAYERS:
+                av["bomba"] = {"ok": False, "have": n, "need": BOMB_MIN_PLAYERS, "reason": "players"}
+        return av
+
+    def eff_modes(self):
+        if self.standalone():
+            return list(self.modes)
+        av = self.live_avail()
+        return [k for k in self.modes if av.get(k, {}).get("ok")]
+
     def standalone(self):
         """Gry osobne (Filmrun, Topmaker): nie używają trybów pakietu."""
         return self.kind in STANDALONE
@@ -783,11 +801,11 @@ class Room:
     def total_rounds(self):
         c = self.cfg
         if c["per_mode"]:
-            return min(MAX_ROUNDS, sum(c["mode_rounds"].get(k, 1) for k in self.modes))
+            return min(MAX_ROUNDS, sum(c["mode_rounds"].get(k, 1) for k in self.eff_modes()))
         return self.rounds
 
     def plan_modes(self):
-        c, ms = self.cfg, list(self.modes)
+        c, ms = self.cfg, self.eff_modes()
         if c["per_mode"]:
             seq = [k for k in ms for _ in range(c["mode_rounds"].get(k, 1))][:MAX_ROUNDS]
             return random.sample(seq, len(seq)) if c["order"] == "mix" else seq
@@ -823,8 +841,8 @@ class Room:
 
     # --- przebieg
     def start(self):
-        if not self.standalone() and not self.modes:
-            raise ValueError("no modes")
+        if not self.standalone() and not self.eff_modes():
+            raise ValueError("players" if "bomba" in self.modes else "no modes")
         used, self.plan = set(), []
         modes = [self.kind] * self.rounds if self.standalone() else self.plan_modes()
         for mode in modes:
@@ -967,10 +985,9 @@ class Room:
             t.setdefault("stopped", {})
             t["winner"] = None
         elif t["mode"] == "bomba":
-            s = random.randrange(len(pl)) if pl else 0
-            t.update(order=pl[s:] + pl[:s], sub="ready", holder=(pl[s] if pl else None), passes=0, answers={},
-                     wrong={}, lit_at=None, fuse=None, fuse_end=None, heat_at=[], last=None, last_at=0.0,
-                     loser=None, exploded=False, fuse_left=None, heat_left=None)
+            t.update(sub="join", joined=[], judge=None, order=[], holder=None, join_end=self.t0 + BOMB_JOIN_SECONDS,
+                     passes=0, answers={}, wrong={}, lit_at=None, fuse=None, fuse_end=None, heat_at=[], last=None,
+                     last_at=0.0, loser=None, exploded=False, aborted=None, gone_since=None, fuse_left=None, heat_left=None)
         elif t["mode"] == "hotbuzz":
             t.update(sub="ready", ready=[], offset=0.0, play_start=None, buzzer=None, answer_end=None,
                      locked=[], tries=[], winner=None, win_pts=0, buzz_pos=0.0)
@@ -1078,9 +1095,10 @@ class Room:
                 return max(250, 1000 - 150 * (k - 1)), k
             k = min(len(t["cast"]), int(el // step) + 1)
             return max(250, 1000 - 150 * (k - 1)), k
+        top = TITLE_MAX.get(mode, 1000)
         if not t.get("dur"):
-            return 1000, 0
-        return int(1000 * (1 - 0.7 * min(1, el / t["dur"]))), 0
+            return top, 0
+        return int(top * (1 - 0.7 * min(1, el / t["dur"]))), 0
 
     def award(self, p, el):
         order = sum(1 for q in self.players.values() if q["got"])
@@ -1141,11 +1159,7 @@ class Room:
                 if t.get("winner"):
                     self.end_round()
             elif t["mode"] == "bomba":
-                if t.get("sub") == "live" and t.get("fuse_end") and now >= t["fuse_end"]:
-                    self.bomb_explode()
-                elif t.get("sub") == "live" and self.bomb_heat(now) != t.get("heat_seen", 0):
-                    t["heat_seen"] = self.bomb_heat(now)
-                    self.version += 1
+                self.bomb_tick(now)
             elif t["mode"] == "hotbuzz":
                 self.buzz_tick(now)
             elif self.has_timer() and (el >= self.duration() or (act and all(p["ans"] is not None or p["got"] for p in act))):
@@ -1154,12 +1168,20 @@ class Room:
             if not self.reveal_manual() and now - self.t0 >= REVEAL_SECONDS + (6 if self.mode in ("kolejnosc", "licytacja", "top", "most") else 0):
                 self.next()
 
-    # --- Bomba
+    # --- Bomba: dwóch graczy z bombą (kto pierwszy kliknie Dołącz), trzeci to sędzia
     def bomb_judge(self):
-        """Odpowiedzi ocenia gospodarz; gdy go nie ma - pierwszy obecny gracz."""
-        if self.on(self.players.get(self.host)):
+        """Sędzia rundy. Gdy wyznaczony wyszedł: gospodarz (jeśli nie ma bomby), inaczej najwcześniej dołączony gracz bez bomby."""
+        t = self.task
+        j = t.get("judge")
+        if j and self.on(self.players.get(j)):
+            return j
+        return self.bomb_pick_judge(t.get("joined") or [])
+
+    def bomb_pick_judge(self, joined):
+        cands = [pid for pid in self.online_ids() if pid not in joined]
+        if self.host in cands:
             return self.host
-        return next(iter(self.online_ids()), None)
+        return cands[0] if cands else None
 
     def bomb_heat(self, now=None):
         """0..3: jak szybko tyka. Progi losowe w każdej rundzie, więc nie da się wyliczyć dokładnego czasu."""
@@ -1169,22 +1191,89 @@ class Room:
         now = time.time() if now is None else now
         return sum(1 for x in t.get("heat_at") or [] if now >= x)
 
-    def bomb_next(self, pid):
-        """Następny obecny gracz w kolejności (sam gracz, gdy gra solo)."""
-        order = [x for x in self.task["order"] if x in self.players]
-        if not order:
-            return None
-        i = order.index(pid) if pid in order else -1
-        for k in range(1, len(order) + 1):
-            cand = order[(i + k) % len(order)]
-            if self.on(self.players[cand]):
-                return cand
-        return pid
+    def bomb_other(self, pid):
+        j = self.task.get("joined") or []
+        return next((x for x in j if x != pid), pid)
 
-    def bomb_light(self, p):
+    def bomb_abort(self, reason):
+        """Runda przerwana (ktoś wyszedł albo za mało graczy): zostają tylko wcześniej zdobyte +100, bez bonusu za wybuch."""
         t = self.task
-        if p["id"] != self.bomb_judge() or t.get("sub") != "ready":
-            return {"ok": False}
+        if t.get("aborted") or t.get("exploded"):
+            return
+        t.update(aborted=reason, sub="done")
+        self.event("bombabort", "")
+        self.end_round()
+
+    def bomb_problem(self):
+        """Powód przerwania rundy (None = wszystko gra): za mało graczy w dołączaniu, wyszedł gracz z bombą albo nie ma sędziego."""
+        t = self.task
+        if t.get("sub") == "join":
+            return "players" if len(self.online_ids()) < BOMB_MIN_PLAYERS else None
+        if not all(self.on(self.players.get(x)) for x in t.get("joined") or []):
+            return "left"
+        return "players" if self.bomb_judge() is None else None
+
+    def bomb_tick(self, now):
+        t = self.task
+        sub = t.get("sub")
+        if sub not in ("join", "live", "check"):
+            return
+        if sub == "join":
+            joined = [x for x in t["joined"] if self.on(self.players.get(x))]
+            if joined != t["joined"]:
+                t["joined"] = joined
+                self.version += 1
+        bad = self.bomb_problem()
+        if bad:
+            # chwilowy zanik (odświeżenie karty, utrata połączenia) nie przerywa rundy od razu
+            if t.get("gone_since") is None:
+                t["gone_since"] = now
+                self.version += 1
+            elif now - t["gone_since"] >= BOMB_LEAVE_GRACE:
+                return self.bomb_abort(bad)
+        elif t.get("gone_since") is not None:
+            t["gone_since"] = None
+            self.version += 1
+        if sub == "join":
+            if now >= t["join_end"]:
+                # brakujących dolosowujemy spośród obecnych; zawsze zostaje ktoś do sędziowania
+                pool = [x for x in self.online_ids() if x not in t["joined"]]
+                random.shuffle(pool)
+                for pid in pool[:max(0, 2 - len(t["joined"]))]:
+                    self.bomb_add(pid, auto=True)
+        elif sub == "live" and t.get("fuse_end") and now >= t["fuse_end"]:
+            self.bomb_explode()
+        elif sub == "live" and self.bomb_heat(now) != t.get("heat_seen", 0):
+            t["heat_seen"] = self.bomb_heat(now)
+            self.version += 1
+
+    def bomb_add(self, pid, auto=False):
+        t = self.task
+        if pid in t["joined"] or len(t["joined"]) >= 2:
+            return False
+        t["joined"].append(pid)
+        self.event("bombjoin", self.pname(pid) or "?")
+        if len(t["joined"]) == 2:
+            self.bomb_light()
+        self.version += 1
+        return True
+
+    def bomb_join(self, p):
+        t = self.task
+        if t.get("sub") != "join" or not self.on(p):
+            return {"ok": False, "reason": "late"}
+        if p["id"] in t["joined"]:
+            return {"ok": True, "already": True}
+        if not self.bomb_add(p["id"]):
+            return {"ok": False, "reason": "full"}
+        return {"ok": True, "joined": True}
+
+    def bomb_light(self):
+        """Dwóch graczy dołączyło: wyznaczamy sędziego, losujemy pierwszego trzymającego i zapalamy lont."""
+        t = self.task
+        judge = self.bomb_pick_judge(t["joined"])
+        if judge is None:
+            return self.bomb_abort("players")
         now = time.time()
         lo, hi = BOMB_FUSE.get(self.cfg.get("bomb_fuse"), BOMB_FUSE["normal"])
         fuse = round(random.uniform(lo, hi), 2)
@@ -1192,19 +1281,16 @@ class Room:
         r2 = min(random.uniform(5, 8), r1 * 0.6)
         r3 = min(random.uniform(2, 3.5), r2 * 0.6)
         end = now + fuse
-        if t.get("holder") not in self.players or not self.on(self.players.get(t.get("holder"))):
-            t["holder"] = self.bomb_next(t.get("holder")) or t.get("holder")
-        t.update(sub="live", lit_at=now, fuse=fuse, fuse_end=end, heat_at=[end - r1, end - r2, end - r3])
+        t["order"] = list(t["joined"])
+        t.update(judge=judge, holder=random.choice(t["joined"]), sub="live", lit_at=now, fuse=fuse, fuse_end=end,
+                 heat_at=[end - r1, end - r2, end - r3])
         self.event("bomb", self.pname(t["holder"]) or "?")
         self.version += 1
-        return {"ok": True}
 
-    def bomb_pause(self, p):
-        """Gospodarz (albo zastępujący go sędzia) zatrzymuje lont, żeby sprawdzić odpowiedź."""
+    def bomb_pass(self, p):
+        """Trzymający powiedział odpowiedź i klika "Podaj bombę": lont staje, sędzia ocenia."""
         t = self.task
-        if not self.cfg.get("bomb_check"):
-            return {"ok": False}
-        if p["id"] != self.bomb_judge() or t.get("sub") != "live":
+        if t.get("sub") != "live" or p["id"] != t.get("holder"):
             return {"ok": False}
         now = time.time()
         if not t.get("fuse_end") or now >= t["fuse_end"]:
@@ -1218,9 +1304,10 @@ class Room:
         self.version += 1
         return {"ok": True, "paused": True}
 
-    def bomb_resume(self, p, silent=False):
+    def bomb_verdict(self, p, yes):
+        """Sędzia: Tak = bomba do drugiego gracza (+100 dla odpowiadającego), Nie = zostaje u tego samego. Lont rusza dalej."""
         t = self.task
-        if p["id"] != self.bomb_judge() or t.get("sub") != "check":
+        if t.get("sub") != "check" or p["id"] != self.bomb_judge():
             return {"ok": False}
         now = time.time()
         left = t.get("fuse_left")
@@ -1230,31 +1317,12 @@ class Room:
         t["heat_at"] = [now + x for x in (t.get("heat_left") or [])]
         t["fuse_left"] = t["heat_left"] = None
         t["sub"] = "live"
-        if not silent:
-            self.event("bombresume", p["name"])
-        else:
-            self.version += 1
-        return {"ok": True}
-
-    def bomb_verdict(self, p, yes):
-        t = self.task
-        if t.get("sub") == "check":
-            if not self.bomb_resume(p, silent=True).get("ok"):
-                return {"ok": False}
-        if p["id"] != self.bomb_judge() or t.get("sub") != "live":
-            return {"ok": False}
-        now = time.time()
-        if now >= t["fuse_end"]:
-            self.bomb_explode()
-            return {"ok": False, "late": True}
-        if now - (t.get("last_at") or 0) < BOMB_DEBOUNCE:
-            return {"ok": False, "fast": True}
         holder = t["holder"]
         t["last_at"] = now
         if yes:
             t["answers"][holder] = t["answers"].get(holder, 0) + 1
             t["passes"] += 1
-            t["holder"] = self.bomb_next(holder)
+            t["holder"] = self.bomb_other(holder)
             t["last"] = "ok"
             self.event("bombpass", self.pname(holder) or "?")
         else:
@@ -1263,12 +1331,13 @@ class Room:
             if holder in self.players:
                 self.players[holder]["wrong"] += 1
             self.event("wrong", self.pname(holder) or "?")
+        t["heat_seen"] = self.bomb_heat(now)
         self.version += 1
         return {"ok": True, "holder": t["holder"]}
 
     def bomb_explode(self):
         t = self.task
-        if t.get("exploded"):
+        if t.get("exploded") or t.get("aborted"):
             return
         t.update(exploded=True, sub="boom", loser=t.get("holder"))
         self.event("boom", self.pname(t["loser"]) or "?")
@@ -1345,8 +1414,7 @@ class Room:
             if movie_distance(text, t["movie"], match_lang) is None:
                 self.buzz_miss(p["id"], text=text)
                 return {"ok": True, "correct": False}
-            frac = max(0.0, min(1.0, (t.get("buzz_pos") or 0) / max(1.0, t["clip_len"])))
-            t["win_pts"] = int(round(BUZZ_MAX - (BUZZ_MAX - BUZZ_MIN) * frac))
+            t["win_pts"] = BUZZ_POINTS
             t["winner"] = p["id"]
             t["tries"].append({"pid": p["id"], "ok": True, "text": text[:60], "timeout": False})
             t["sub"] = "done"
@@ -1440,7 +1508,7 @@ class Room:
         elif t["mode"] == "bomba":
             for pid in self.players:
                 n = BOMB_ANSWER * int(t.get("answers", {}).get(pid, 0))
-                if t.get("exploded") and pid != t.get("loser"):
+                if t.get("exploded") and pid != t.get("loser") and pid in (t.get("joined") or []):
                     n += BOMB_SURVIVE
                 pts[pid] = n * x
         elif t["mode"] == "hotbuzz":
@@ -1912,12 +1980,10 @@ class Room:
         if mode == "topmaker":
             return self.tm_answer(p, d)
         if mode == "bomba":
-            if d.get("light"):
-                return self.bomb_light(p)
-            if d.get("check"):
-                return self.bomb_pause(p)
-            if d.get("resume"):
-                return self.bomb_resume(p)
+            if d.get("join"):
+                return self.bomb_join(p)
+            if d.get("pass"):
+                return self.bomb_pass(p)
             if "verdict" in d:
                 return self.bomb_verdict(p, bool(d.get("verdict")))
             return {"ok": False}
@@ -1970,7 +2036,7 @@ class Room:
                      if k in self.pack or k in ("id", "name", "name_en", "slug", "color")},
             "kind": self.kind, "host": self.host, "me": me["id"] if me else None, "feed": self.feed[-6:],
             "stage_seconds": STAGE_SECONDS, "reveal_seconds": REVEAL_SECONDS,
-            "modes": self.modes, "avail": self.avail, "all_modes": [self.kind] if self.standalone() else MODES,
+            "modes": self.eff_modes(), "avail": self.live_avail(), "all_modes": [self.kind] if self.standalone() else MODES,
             "min_top": top_need(self.cfg),
             "settings": self.cfg, "max_rounds": MAX_ROUNDS,
             "players": [{"id": p["id"], "name": p["name"], "score": p["score"],
@@ -2131,16 +2197,22 @@ class Room:
                                found=[self.fview(f, lang) for f in t.get("found") or []],
                                count=len(t.get("found") or []))
             elif mode == "bomba":
-                judge = self.bomb_judge()
-                is_judge = bool(me and me["id"] == judge)
+                joined = t["joined"]
+                judge = self.bomb_judge() if t["sub"] != "join" else None
+                is_judge = bool(me and judge and me["id"] == judge)
+                mine = bool(me and me["id"] in joined)
                 q = t["q"]
                 paused = t["sub"] == "check"
                 heat = t.get("heat_seen", 0) if paused else self.bomb_heat(now)
+                role = "judge" if is_judge else "bomb" if mine else ("watch" if t["sub"] != "join" else None)
                 out.update(sub=t["sub"], prompt=self.prompt(q, lang), faces=question_faces(q, self.actors),
-                           holder=t["holder"],
-                           holder_name=self.pname(t["holder"]), judge=judge, judge_name=self.pname(judge),
-                           can_judge=is_judge, can_check=bool(is_judge and t["sub"] == "live" and self.cfg.get("bomb_check")),
-                           can_resume=bool(is_judge and paused), paused=paused,
+                           holder=t["holder"], holder_name=self.pname(t["holder"]), judge=judge, judge_name=self.pname(judge),
+                           can_judge=is_judge, can_verdict=bool(is_judge and paused), paused=paused, role=role,
+                           can_join=bool(t["sub"] == "join" and me and not mine and len(joined) < 2),
+                           can_pass=bool(t["sub"] == "live" and me and me["id"] == t["holder"]),
+                           joined=[{"id": x, "name": self.pname(x)} for x in joined],
+                           join_left=max(0.0, round(t["join_end"] - now, 1)) if t["sub"] == "join" else None,
+                           join_seconds=BOMB_JOIN_SECONDS,
                            heat=heat, passes=t["passes"], misses=sum(t["wrong"].values()),
                            last=t.get("last"), last_at=round(now - (t.get("last_at") or 0), 2) if t.get("last_at") else None,
                            fuse_choice=self.cfg["bomb_fuse"],
@@ -2148,7 +2220,7 @@ class Room:
                                    "ok": t["answers"].get(pid, 0)} for pid in t["order"] if pid in self.players],
                            duration=None, left=None, untimed=True)
                 if is_judge:
-                    # podpowiedzi tylko dla oceniającego (gospodarza), nigdy dla graczy
+                    # podpowiedzi tylko dla sędziego, nigdy dla graczy z bombą
                     out["examples"] = [example_label(a) for a in q.get("answers") or []][:30]
             elif mode == "hotbuzz":
                 pos = self.buzz_pos(now)
@@ -2246,11 +2318,13 @@ class Room:
                                "points": p["history"][-1] if p["history"] else 0} for p in players]
         if mode == "bomba":
             ans.update(prompt=self.prompt(t["q"], lang), faces=question_faces(t["q"], self.actors),
-                       exploded=bool(t.get("exploded")),
+                       exploded=bool(t.get("exploded")), aborted=t.get("aborted"),
+                       judge_name=self.pname(t.get("judge")),
                        loser=t.get("loser"), loser_name=self.pname(t.get("loser")), passes=t["passes"],
                        examples=[example_label(a) for a in t["q"].get("answers") or []][:30])
             ans["results"] = [{"id": p["id"], "name": p["name"], "ok": t["answers"].get(p["id"], 0),
                                "lost": p["id"] == t.get("loser"),
+                               "role": "bomb" if p["id"] in (t.get("joined") or []) else "judge" if p["id"] == t.get("judge") else "watch",
                                "points": p["history"][-1] if p["history"] else 0} for p in players]
         if mode == "hotbuzz":
             ans.update(clip=t["clip"], clip_len=t["clip_len"], winner=t.get("winner"),

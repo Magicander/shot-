@@ -1,6 +1,6 @@
 // Testy zasad portu (bez wranglera): node cloudflare/test/rules.mjs - te same scenariusze co test_rules.py
 import { readFileSync } from "node:fs";
-import { Game, newRoom, normSettings, JUDGE_GRACE, LIC_DONE_DELAY, LIC_BID_CAP, licTotal, topScore, topAssign, availability, mergePackData, MODES, BOMB_FUSE, remakeTags, placeMarks, timeOpt, REVEAL_SECONDS, GameError, matchActorPhotos, questionFaces, bestAnswer, answerNames, MANUAL_REVEAL, TM_ITEM_LEN } from "../src/game.js";
+import { BOMB_JOIN_SECONDS, BOMB_LEAVE_GRACE, STAGE_POINTS, Game, newRoom, normSettings, JUDGE_GRACE, LIC_DONE_DELAY, LIC_BID_CAP, licTotal, topScore, topAssign, availability, mergePackData, MODES, BOMB_FUSE, remakeTags, placeMarks, timeOpt, REVEAL_SECONDS, GameError, matchActorPhotos, questionFaces, bestAnswer, answerNames, MANUAL_REVEAL, TM_ITEM_LEN } from "../src/game.js";
 import { TOPMAKER_TASKS as tk } from "../src/topmaker_tasks.js";
 import { spawnSync } from "node:child_process";
 import { scrapeCtx, fetchOne, parseFilmwebCast, parseImdbPage, absFwPhoto, isPlaceholderUrl, chain as scrapeChain, fetchActorImage } from "../src/webscrape.js";
@@ -30,7 +30,7 @@ const st = (g, p) => g.state(p, "pl");
 let A, B, C, t;
 
 console.log("ustawienia");
-const DEF = { time: 0, mode_time: {}, order: "mix", per_mode: false, mode_rounds: {}, answer: "type", mode_answer: {}, judge: "rotate", lic_answer: 30, lic_bid: 10, lic_input: "type", hints: true, final_x: 1, top_n: 5, top_own: 45, top_guess: 45, most_time: 90, titles: "ui", bomb_fuse: "normal", buzz_answer: 8, bomb_check: true, tm_time: 300, tm_n: 5 };
+const DEF = { time: 0, mode_time: {}, order: "mix", per_mode: false, mode_rounds: {}, answer: "type", mode_answer: {}, judge: "rotate", lic_answer: 30, lic_bid: 10, lic_input: "type", hints: true, final_x: 1, top_n: 5, top_own: 45, top_guess: 45, most_time: 90, titles: "ui", bomb_fuse: "normal", buzz_answer: 8, tm_time: 300, tm_n: 5 };
 check(eq(normSettings({}), DEF), "domyślne ustawienia");
 let d = normSettings({ time: 5, mode_time: { kadry: 500, licytacja: 40, xx: 3 }, order: "fixed", answer: "voice", mode_answer: { rok: "voice", zoom: "type" }, judge: "vote", lic_answer: 999, lic_bid: 1, final_x: 7, hints: false, mode_rounds: { rok: 50 } });
 check(d.time === 10 && eq(d.mode_time, { kadry: 120 }), "czas przycięty do 10..120, licytacja bez nadpisania");
@@ -189,7 +189,7 @@ console.log("mnożnik finału");
 g.configure(null, 2); g.start(); g.next(); g.next();
 check(st(g, A).mult === 2, "ostatnia runda x2");
 g.answer(A, { text: "Movie " + g.r.task.movie.id }, "pl");
-check(A.got.points === 2 * 1100, "punkty podwojone");
+check(A.got.points === 2 * 600, "punkty podwojone");
 console.log("top, custom, zoom, most");
 check(topScore([1,2,3,4,5],[1,2,3,4,5]) === 25, "Top: komplet = N*N");
 check(topScore([2,1,3,4,5],[1,2,3,4,5]) === 23, "Top: pomyłka o 1 na dwóch miejscach");
@@ -586,41 +586,130 @@ console.log("panel w chmurze: pobieranie plakatów i obsady (atrapa HTTP)");
 }
 
 }
-console.log("Bomba: gospodarz zalicza odpowiedzi, ukryty lont, wybuch");
+console.log("Bomba: trzech graczy, Dołącz, sędzia ocenia, ukryty lont, wybuch");
 {
   const [g, [A, B, C]] = room(3, { bomb_fuse: "normal" }, ["bomba"]);
   g.configure(null, 2, null);
   g.start();
   const t = g.r.task;
-  check(t.mode === "bomba" && t.sub === "ready", "runda zaczyna się od zapalenia lontu");
-  let s = st(g, A);
-  check(s.can_judge && "examples" in s && s.prompt, "gospodarz ocenia i widzi przykłady");
-  const sB = st(g, B);
-  check(!sB.can_judge && !("examples" in sB) && !JSON.stringify(sB).includes("fuse_end") && sB.left === null, "gracze nie widzą przykładów ani czasu wybuchu");
-  check(!g.answer(B, { light: true }, "pl").ok, "tylko gospodarz zapala lont");
-  check(g.answer(A, { light: true }, "pl").ok && g.r.task.sub === "live", "gospodarz zapala lont");
-  check(g.r.task.fuse >= 20 && g.r.task.fuse <= 45, "lont normalny 20-45 s");
-  check(g.nextWake() === Math.min(...g.r.task.heat_at), "alarm DO na najbliższą zmianę tempa tykania");
-  const h0 = g.r.task.holder;
-  check(g.answer(A, { verdict: true }, "pl").ok && g.r.task.holder !== h0, "dobra: bomba idzie dalej");
-  check(!g.answer(A, { verdict: true }, "pl").ok, "podwójne kliknięcie nie przerzuca drugi raz");
+  check(t.mode === "bomba" && t.sub === "join" && t.joined.length === 0, "runda zaczyna się od ekranu Dołącz");
+  let s = st(g, B);
+  check(s.can_join && s.prompt && s.holder === null && s.judge === null && !("examples" in s), "wszyscy widzą temat i Dołącz, sędziego jeszcze nie ma");
+  check(s.join_left > 0 && s.join_left <= BOMB_JOIN_SECONDS, "odliczanie dołączania");
+  check(g.nextWake() === t.join_end, "alarm DO na koniec dołączania");
+  check(g.answer(B, { join: true }, "pl").ok && eq(t.joined, [B.id]) && t.sub === "join", "pierwszy dołącza, lont jeszcze nie rusza");
+  check(g.answer(B, { join: true }, "pl").already && eq(t.joined, [B.id]), "drugie kliknięcie tego samego gracza nic nie zmienia");
+  check(!st(g, B).can_join && st(g, C).can_join, "dołączony nie widzi już przycisku");
+  check(g.answer(C, { join: true }, "pl").ok && t.sub === "live", "drugi dołącza: lont rusza");
+  check(eq(t.joined, [B.id, C.id]) && t.judge === A.id, "sędzią jest trzeci gracz (gospodarz)");
+  check(!g.answer(A, { join: true }, "pl").ok && !st(g, A).can_join, "trzeci nie może już dołączyć");
+  check(t.fuse >= 20 && t.fuse <= 45, "lont normalny 20-45 s");
+  check(g.nextWake() === Math.min(...t.heat_at), "alarm DO na najbliższą zmianę tempa tykania");
+  const sA = st(g, A), sB = st(g, B);
+  check(sA.can_judge && sA.role === "judge" && "examples" in sA && sA.prompt, "sędzia widzi przykładowe odpowiedzi");
+  check(!sB.can_judge && sB.role === "bomb" && !("examples" in sB), "gracze z bombą nie widzą przykładów");
+  check(!JSON.stringify(sB).includes("fuse_end") && sB.left === null && sB.duration === null, "dokładny czas wybuchu nie trafia do graczy");
+  const h0 = t.holder, o0 = t.joined.find(x => x !== h0), P = id => g.r.players[id];
+  check([B.id, C.id].includes(h0) && st(g, P(h0)).can_pass && !sA.can_pass, "bombę ma jeden z dwóch graczy, sędzia jej nie podaje");
+  check(!g.answer(A, { pass: true }, "pl").ok && !g.answer(P(o0), { pass: true }, "pl").ok, "podać może tylko trzymający");
+  check(!g.answer(P(h0), { verdict: true }, "pl").ok, "trzymający nie ocenia sam siebie");
+  adv(g, 2);
+  check(g.answer(P(h0), { pass: true }, "pl").ok && t.sub === "check", "Podaj bombę zatrzymuje lont");
+  check(!g.answer(P(h0), { verdict: true }, "pl").ok && !g.answer(P(o0), { verdict: true }, "pl").ok, "wyniku nie zalicza gracz z bombą");
+  check(st(g, A).can_verdict && !st(g, P(h0)).can_verdict, "pytanie Poprawnie? tylko u sędziego");
+  check(g.nextWake() === null || g.nextWake() > T, "w pauzie lont nie ma alarmu wybuchu");
+  check(g.answer(A, { verdict: true }, "pl").ok && t.holder === o0 && t.sub === "live", "Tak: bomba do drugiego gracza i tyka dalej");
+  check(!g.answer(A, { verdict: true }, "pl").ok, "podwójne kliknięcie nie przerzuca bomby drugi raz");
+  check(eq(t.answers, { [h0]: 1 }) && t.passes === 1, "+1 dla odpowiadającego");
   adv(g, 1);
-  const h1 = g.r.task.holder;
-  check(g.answer(A, { verdict: false }, "pl").ok && g.r.task.holder === h1 && g.r.task.sub === "live", "zła: ten sam gracz, czas leci");
-  check(!g.answer(B, { verdict: true }, "pl").ok, "gracz nie zalicza sobie");
+  g.answer(P(o0), { pass: true }, "pl");
+  check(g.answer(A, { verdict: false }, "pl").ok && t.holder === o0 && t.sub === "live" && eq(t.wrong, { [o0]: 1 }), "Nie: bomba wraca do tego samego gracza, lont tyka");
   const heats = [];
   while (g.r.phase === "round") { heats.push(st(g, B).heat); adv(g, 0.5); }
   check(eq(heats, heats.slice().sort()) && heats[heats.length - 1] === 3, "tykanie przyspiesza (heat 0..3)");
-  check(g.r.phase === "reveal" && g.r.task.exploded && g.r.task.loser === h1, "wybuch: przegrywa trzymający");
+  check(g.r.phase === "reveal" && t.exploded && t.loser === o0, "wybuch: przegrywa trzymający");
   const pts = Object.fromEntries(Object.values(g.r.players).map(p => [p.id, p.history[p.history.length - 1]]));
-  check(pts[h1] === 0 && Object.entries(pts).every(([k, v]) => k === h1 || v >= 500), "trzymający 0, pozostali +500");
-  if (h0 !== h1) check(pts[h0] === 600, "za zaliczoną odpowiedź +100");
+  check(pts[o0] === 0, "trzymający bombę bez zaliczonych odpowiedzi dostaje 0");
+  check(pts[h0] === 600, "drugi gracz z bombą: +500 za przeżycie i +100 za zaliczoną odpowiedź");
+  check(pts[A.id] === 0, "sędzia dostaje 0");
   s = st(g, A);
-  check(s.untimed && s.answer.exploded && g.nextWake() === null, "odsłona czeka na gospodarza");
+  check(s.untimed && s.answer.exploded && s.answer.judge_name === "A" && g.nextWake() === null, "odsłona czeka na gospodarza");
+  { const role = Object.fromEntries(s.answer.results.map(x => [x.id, x.role])); check(role[A.id] === "judge" && role[h0] === "bomb" && role[o0] === "bomb", "odsłona: role graczy"); }
   g.next();
-  check(g.r.phase === "round" && g.r.task.sub === "ready", "kolejna runda");
-  const [g2] = room(2, { bomb_fuse: "short" }, ["bomba"]); g2.start(); g2.answer(g2.r.players[g2.r.host], { light: true }, "pl");
-  check(g2.r.task.fuse >= 15 && g2.r.task.fuse <= 30, "krótki lont 15-30 s");
+  check(g.r.phase === "round" && g.r.round === 1 && g.r.task.sub === "join", "kolejna runda, znowu Dołącz");
+  check(g.mult() === g.cfg.final_x, "ostatnia runda z mnożnikiem");
+}
+
+console.log("Bomba: kto wybiera, limit czasu, więcej niż trzech graczy");
+{
+  let [g, [A, B, C, D, E]] = room(3, { bomb_fuse: "short" }, ["bomba"]); g.start();
+  adv(g, 14);
+  check(g.r.task.sub === "join", "przed upływem czasu nikt nie jest dolosowany");
+  adv(g, 2);
+  let t = g.r.task;
+  check(t.sub === "live" && new Set(t.joined).size === 2 && !t.joined.includes(t.judge), "po czasie brakujący są dolosowani, trzeci sędziuje");
+  check(t.fuse >= 15 && t.fuse <= 30, "krótki lont 15-30 s");
+  [g, [A, B, C]] = room(3, {}, ["bomba"]); g.start(); g.answer(C, { join: true }, "pl");
+  adv(g, 16);
+  check(g.r.task.sub === "live" && g.r.task.joined[0] === C.id && g.r.task.joined.length === 2, "jeden chętny: drugiego losujemy, pierwszy zostaje");
+  [g, [A, B, C, D, E]] = room(5, {}, ["bomba"]); g.start();
+  g.answer(C, { join: true }, "pl"); g.answer(D, { join: true }, "pl");
+  check(g.r.task.judge === A.id, "powyżej trzech: sędzią gospodarz, jeśli nie dołączył");
+  check(!g.answer(E, { join: true }, "pl").ok && st(g, E).role === "watch" && !st(g, E).can_judge, "pozostali tylko patrzą");
+  [g, [A, B, C, D]] = room(4, { bomb_fuse: "long" }, ["bomba"]); g.start();
+  g.answer(A, { join: true }, "pl"); g.answer(D, { join: true }, "pl");
+  check(g.r.task.judge === B.id, "gospodarz dołączył: sędzią najwcześniejszy gracz bez bomby");
+  adv(g, 3, ["B"]); adv(g, 22, ["B"]);
+  check(g.r.phase === "round" && g.bombJudge() === C.id && st(g, C).can_judge, "sędzia wyszedł: zastępuje go następny gracz bez bomby");
+  g.answer(g.r.players[g.r.task.holder], { pass: true }, "pl");
+  check(g.answer(C, { verdict: true }, "pl").ok, "zastępca może ocenić");
+  [g, [A, B, C]] = room(3, { bomb_fuse: "long" }, ["bomba"]); g.start(); g.answer(B, { join: true }, "pl"); g.answer(C, { join: true }, "pl");
+  g.answer(g.r.players[g.r.task.holder], { pass: true }, "pl");
+  adv(g, 22, ["A"]);
+  check(g.r.phase === "round" && g.r.task.gone_since != null, "brak sędziego: runda czeka chwilę, zanim się przerwie");
+  check(Math.abs(g.nextWake() - (g.r.task.gone_since + BOMB_LEAVE_GRACE)) < 1e-6, "alarm DO na koniec karencji");
+  adv(g, BOMB_LEAVE_GRACE + 1, ["A"]);
+  check(g.r.phase === "reveal" && g.r.task.aborted === "players" && !g.r.task.exploded, "brak sędziego i zastępcy: runda przerwana");
+  [g, [A, B, C]] = room(3, { bomb_fuse: "long" }, ["bomba"]); g.start(); g.answer(A, { join: true }, "pl"); g.answer(B, { join: true }, "pl");
+  adv(g, 1); g.answer(g.r.players[g.r.task.holder], { pass: true }, "pl"); g.answer(C, { verdict: true }, "pl");
+  adv(g, 22, ["B"]);
+  check(g.r.phase === "round", "gracz z bombą zniknął: chwila na powrót");
+  adv(g, BOMB_LEAVE_GRACE + 1, ["B"]);
+  check(g.r.phase === "reveal" && g.r.task.aborted === "left" && !g.r.task.exploded, "gracz z bombą wyszedł: koniec rundy");
+  const sum = Object.values(g.r.players).reduce((a, p) => a + p.history.at(-1), 0);
+  check(sum === 100 && st(g, A).answer.aborted === "left", "przerwana runda: zostają tylko zaliczone +100, bez bonusu za wybuch");
+  [g, [A, B, C]] = room(3, {}, ["bomba"]); g.start(); g.answer(A, { join: true }, "pl");
+  adv(g, 22, ["B"]); adv(g, BOMB_LEAVE_GRACE + 1, ["B"]);
+  check(g.r.phase === "reveal" && g.r.task.aborted === "players", "w trakcie dołączania zostało mniej niż trzech graczy: runda przerwana");
+  [g, [A, B, C]] = room(3, { bomb_fuse: "long" }, ["bomba"]); g.start(); g.answer(B, { join: true }, "pl"); g.answer(C, { join: true }, "pl");
+  adv(g, 22, ["B"]); adv(g, 5);
+  check(g.r.phase === "round" && g.r.task.gone_since === null && !g.r.task.aborted, "gracz wrócił w czasie karencji: runda trwa");
+}
+
+console.log("Bomba: wymaga co najmniej trzech graczy");
+{
+  let [g, [A, B]] = room(2, {}, ["bomba"]);
+  const av = st(g, A).avail.bomba;
+  check(!av.ok && av.reason === "players" && av.need === 3 && av.have === 2, "z dwójką Bomba niedostępna, komunikat o graczach");
+  check(!st(g, A).modes.includes("bomba"), "Bomba nie jest zaznaczona przy dwóch graczach");
+  g.configure(["bomba", "kadry"]);
+  check(eq(st(g, A).modes, ["kadry"]), "nie da się wybrać Bomby w dwie osoby");
+  g.configure(["bomba"]);
+  check(!st(g, A).modes.includes("bomba"), "samej Bomby też nie");
+  g.configure(null, 30); g.start();
+  check(g.r.plan.every(t => t.mode !== "bomba"), "start w dwie osoby nigdy nie losuje Bomby");
+  const r = newRoom("TEST", { pack: clone(FX.pack), avail: FX.avail }, 10);
+  g = new Game(r, clone(FX.movies));
+  g.addPlayer("A"); g.addPlayer("B"); g.configure(["bomba"]); r.modes = ["bomba"];
+  let err = null; try { g.start(); } catch (e) { err = e; }
+  check(err && err.key === "Bomba potrzebuje co najmniej 3 graczy", "sama Bomba w dwie osoby: start odrzucony");
+  const C3 = g.addPlayer("C");
+  check(st(g, g.r.players[r.host]).avail.bomba.ok && eq(st(g, g.r.players[r.host]).modes, ["bomba"]), "trzeci gracz odblokowuje Bombę");
+  g.start();
+  check(g.r.task.mode === "bomba", "z trzema graczami Bomba startuje");
+}
+console.log("Bomba: dostępność i kategorie");
+{
   const pk = clone(FX.pack); pk.bombs = [];
   const av = availability(pk, FX.movies);
   check(!av.bomba.ok && av.hotbuzz.ok, "Bomba wymaga kategorii, Hot buzz 5 filmów z muzyką");
@@ -646,7 +735,7 @@ check(eq(actorIds("filmy Jacksona"), []) && eq(actorIds("Horrory z duchami", "Ho
 check(questionFaces({prompt_pl:"Filmy z Tomem Hanksem", actors:[]}, CAT).length === 0, "pusta lista wyłącza wykrywanie");
 check(questionFaces({prompt_pl:"Horrory z duchami", actors:[1]}, CAT)[0].photo === "/actor/1.jpg", "jawny wybór");
 {
-  const [g, [A, B]] = room(2, {}, ["bomba"]);
+  const [g, [A, B]] = room(3, {}, ["bomba"]);
   g.actors = CAT;
   g.r.pack.bombs = [{id:99, prompt_pl:"Filmy z Tomem Hanksem", prompt_en:"Name films with Tom Hanks", answers:[], actors:null}];
   g.start();
@@ -654,29 +743,50 @@ check(questionFaces({prompt_pl:"Horrory z duchami", actors:[1]}, CAT)[0].photo =
   check(faces && faces.length === 1 && faces[0].id === 1, "stan rundy ma zdjęcie aktora");
 }
 
-console.log("Bomba: Sprawdzam zatrzymuje lont");
+console.log("Bomba: Podaj bombę zatrzymuje lont na serwerze");
 {
-  const [g, [A, B]] = room(2, { bomb_fuse: "short", bomb_check: true }, ["bomba"]);
-  g.start(); g.answer(A, { light: true }, "pl");
+  let [g, [A, B, C]] = room(3, { bomb_fuse: "short" }, ["bomba"]);
+  g.start(); g.answer(B, { join: true }, "pl"); g.answer(C, { join: true }, "pl");
   const left0 = g.r.task.fuse_end - T;
   adv(g, 3);
-  check(!g.answer(B, { check: true }, "pl").ok && g.r.task.sub === "live", "tylko gospodarz klika Sprawdzam");
-  check(g.answer(A, { check: true }, "pl").ok && g.r.task.sub === "check", "gospodarz pauzuje lont");
+  const h = g.r.task.holder, P = id => g.r.players[id];
+  check(g.answer(P(h), { pass: true }, "pl").ok && g.r.task.sub === "check", "trzymający pauzuje lont");
   const sB = st(g, B), raw = JSON.stringify(sB);
-  check(sB.paused && !sB.can_check && st(g, A).can_resume, "pauza widoczna, wznów u gospodarza");
+  check(sB.paused && st(g, A).can_verdict && sB.holder_name === P(h).name, "pauza widoczna dla wszystkich, pytanie u sędziego");
   check(!/"fuse_left"|"heat_left"|"fuse_end"|"heat_at"|"lit_at"|"fuse":/.test(raw), "pozostały czas lontu nie wycieka");
   adv(g, 40);
-  check(g.r.phase === "round" && g.r.task.sub === "check" && !g.r.task.exploded, "zatrzymany lont nie wybucha");
-  check(g.answer(A, { resume: true }, "pl").ok && g.r.task.sub === "live", "Wznów");
+  check(g.r.phase === "round" && g.r.task.sub === "check" && !g.r.task.exploded, "zatrzymany lont nie wybucha mimo upływu czasu");
+  check(!g.answer(P(h), { pass: true }, "pl").ok, "w pauzie nie da się podać drugi raz");
+  check(g.answer(A, { verdict: false }, "pl").ok && g.r.task.sub === "live" && g.r.task.holder === h, "werdykt wznawia lont");
   const rem = g.r.task.fuse_end - T;
   check(Math.abs(rem - (left0 - 3)) < 0.05, "wznawia z tym samym ukrytym pozostałym czasem");
-  g.answer(A, { check: true }, "pl");
-  const h = g.r.task.holder;
-  check(g.answer(A, { verdict: true }, "pl").ok && g.r.task.sub === "live" && g.r.task.holder !== h, "dobra w pauzie wznawia i przekazuje");
-  const [g3, [A3]] = room(2, { bomb_check: false, bomb_fuse: "short" }, ["bomba"]);
-  g3.start(); g3.answer(A3, { light: true }, "pl");
-  check(!g3.answer(A3, { check: true }, "pl").ok && !st(g3, A3).can_check, "ustawienie wyłącza Sprawdzam");
-  check(normSettings({}).bomb_check === true, "Sprawdzam włączone domyślnie");
+  check(st(g, A).last === "bad", "po Nie stan zawiera błąd do mignięcia");
+  adv(g, rem + 0.1);
+  check(g.r.phase === "reveal" && g.r.task.exploded && g.r.task.loser === h, "po wznowieniu lont wybucha u tego samego gracza");
+  [g, [A, B, C]] = room(3, { bomb_fuse: "short" }, ["bomba"]); g.start(); g.answer(B, { join: true }, "pl"); g.answer(C, { join: true }, "pl");
+  adv(g, 10); const h2 = g.r.task.holder;
+  adv(g, 100);
+  check(g.r.task.exploded && !g.answer(g.r.players[h2], { pass: true }, "pl").ok, "po wybuchu Podaj bombę nie działa");
+  check(!("bomb_check" in normSettings({})), "ustawienie Sprawdzam usunięte");
+}
+
+console.log("Punkty: Zoom i Plakat do 500, Hot buzz stałe 500");
+for (const mode of ["zoom", "plakat"]) {
+  let [g, [A, B]] = room(2, { time: 20 }, [mode]); g.start();
+  const tp = el => g.titlePoints(g.r.task, el)[0];
+  check(g.r.task.dur === 20 && tp(0) === 500, `${mode}: start 500`);
+  check(tp(10) === Math.trunc(500 * 0.65), `${mode}: w połowie 325`);
+  check(tp(20) === 150 && tp(99) === 150, `${mode}: koniec rundy 150`);
+  g.award(A, 0); check(A.got.points === 600 && A.score === 600, `${mode}: pierwszy +100, razem 600`);
+  g.award(B, 20); check(B.got.points === 150, `${mode}: kolejny bez premii: 150`);
+  [g, [A]] = room(1, { time: -1 }, [mode]); g.start();
+  check(g.titlePoints(g.r.task, 5)[0] === 500, `${mode}: bez limitu czasu 500`);
+}
+{
+  let [g, [A]] = room(1, { time: 20 }, ["kadry"]); g.start();
+  check(g.titlePoints(g.r.task, 0)[0] === 1000 && eq(STAGE_POINTS, [1000, 600, 300]), "kadry bez zmian (1000/600/300)");
+  [g, [A]] = room(1, { time: 20 }, ["aktorzy"]); g.start();
+  check(g.titlePoints(g.r.task, 0)[0] === 1000, "aktorzy bez zmian");
 }
 
 console.log("Hot buzz: muzyka, buzzer, blokada po pudle");
@@ -708,8 +818,8 @@ console.log("Hot buzz: muzyka, buzzer, blokada po pudle");
   const pos = g.buzzPos();
   g.answer(A, { buzz: true }, "pl");
   const res = g.answer(A, { text: g.r.task.movie.pl_title }, "pl");
-  const want = Math.round(1000 - 500 * Math.min(1, pos / g.r.task.clip_len));
-  check(res.correct && res.points === want * g.mult(), "dobry tytuł: punkty maleją z czasem");
+  const want = 500;
+  check(res.correct && res.points === want * g.mult(), "dobry tytuł: stałe 500 bez względu na moment buzzera");
   check(g.r.phase === "reveal" && A.history.at(-1) === want * g.mult() && B.history.at(-1) === 0, "punkty tylko dla zgadującego");
   const an = st(g, B).answer;
   check(an.winner_name === "A" && an.title && an.tries.length === 3, "odsłona: tytuł, zwycięzca, próby");

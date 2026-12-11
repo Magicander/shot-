@@ -123,7 +123,7 @@ Object.assign(EN, {
   "Hot buzz": "Hot buzz",
   "kategorie": "categories",
   "filmy z muzyką": "movies with music",
-  "Bomba krąży między graczami, kto ją ma, mówi tytuł z kategorii, a gospodarz klika dobra albo zła. Dane: kategorie (PL/EN).": "The bomb goes around the players, whoever holds it says a title from the category and the host clicks good or wrong. Data: categories (PL/EN).",
+  "Bomba na trzy osoby: dwóch graczy podaje sobie bombę, mówiąc tytuły z kategorii, a trzeci jest sędzią. Dane: kategorie (PL/EN).": "A three-player bomb: two players pass the bomb by saying titles from the category, and the third is the judge. Data: categories (PL/EN).",
   "Leci muzyka z filmu, kto pierwszy wciśnie buzzer, wpisuje tytuł. Dane: fragmenty muzyki pobrane lokalnie (min. 5 filmów).": "Movie music plays, the first to hit the buzzer types the title. Data: music clips fetched locally (min. 5 movies).",
   "kategorie Bomby": "Bomb categories",
   "muzyka do Hot buzz": "Hot buzz music",
@@ -133,9 +133,9 @@ Object.assign(EN, {
   "Kategoria po angielsku": "Category in English",
   "np. Horrory z duchami": "e.g. Ghost horror movies",
   "Przykładowe odpowiedzi (opcjonalnie, jedna w linii) - widzi je tylko gospodarz": "Example answers (optional, one per line) - only the host sees them",
-  "Odpowiedzi w Bombie mówi się na głos, a gospodarz klika dobra albo zła. Lista przykładów tylko mu podpowiada.": "In Bomb answers are said out loud and the host clicks good or wrong. The examples are just a hint for the host.",
+  "Odpowiedzi w Bombie mówi się na głos, a sędzia (trzeci gracz) klika Tak albo Nie. Lista przykładów tylko mu podpowiada.": "In Bomb answers are said out loud and the judge (the third player) clicks Yes or No. The examples are just a hint for the judge.",
   "bomba: kategorie": "bomb: categories",
-  "Każda runda Bomby losuje jedną kategorię. Gracz z bombą mówi pasujący tytuł, gospodarz ocenia. Tryb działa od 1 kategorii.": "Each Bomb round draws one category. The player holding the bomb says a matching title, the host judges. The mode works from 1 category.",
+  "Każda runda Bomby losuje jedną kategorię. Gracz z bombą mówi pasujący tytuł, sędzia ocenia. Tryb działa od 1 kategorii i wymaga 3 graczy w pokoju.": "Each Bomb round draws one category. The player holding the bomb says a matching title, the judge rules. The mode works from 1 category and needs 3 players in the room.",
   "przykłady: {n}": "examples: {n}",
   "Zdjęcie aktora": "Actor photo",
   "Gdy pytanie jest o aktorze, na karcie pokażę jego zdjęcie (jeśli jest w bazie). Możesz wskazać je ręcznie albo wyłączyć.": "When the question is about an actor, I will show their photo on the card (if we have one). You can pick it yourself or turn it off.",
@@ -653,7 +653,7 @@ const MODE_DESC = {
   plakat: "Rozmyty plakat wyostrza się. Dane: plakaty z IMDb, Filmweb albo TMDB.",
   aktorzy: "Nazwiska z obsady odsłaniane po kolei, gwiazda na końcu. Dane: obsada.",
   top: "Każdy układa topkę tych samych filmów, potem odgaduje topkę innego gracza. Dane: filmy w pakiecie (domyślnie 5).",
-  bomba: "Bomba krąży między graczami, kto ją ma, mówi tytuł z kategorii, a gospodarz klika dobra albo zła. Dane: kategorie (PL/EN).",
+  bomba: "Bomba na trzy osoby: dwóch graczy podaje sobie bombę, mówiąc tytuły z kategorii, a trzeci jest sędzią. Dane: kategorie (PL/EN).",
   hotbuzz: "Leci muzyka z filmu, kto pierwszy wciśnie buzzer, wpisuje tytuł. Dane: fragmenty muzyki pobrane lokalnie (min. 5 filmów)."};
 const MODE_EDITOR = {kadry: "pack", zoom: "zoom", rok: "pack", kolejnosc: "pack", plakat: "posters", aktorzy: "cast", licytacja: "questions", bomba: "bombs", hotbuzz: "music"};
 const EDIT_NAMES = {pack: "lista filmów", posters: "edytor plakatów", cast: "edytor obsady", quotes: "edytor cytatów", questions: "pytania do licytacji", zoom: "kadr do Zoomu", bombs: "kategorie Bomby", music: "muzyka do Hot buzz"};
@@ -1120,7 +1120,7 @@ function bombModal(id, q) {
       <label class="field full">${T("Przykładowe odpowiedzi (opcjonalnie, jedna w linii) - widzi je tylko gospodarz")}<textarea class="input sm" name="answers" rows="5" placeholder="The Conjuring; Obecność&#10;The Others; Inni">${esc((q?.answers || []).map(a => [a.text].concat(a.aliases || [], a.pl ? [a.pl] : []).filter((x, i, arr) => x && arr.indexOf(x) === i).join("; ")).join("\n"))}</textarea></label>
       ${actorPicker(q)}
     </div>
-    <p class="muted" style="margin:8px 0 0;font-size:14px">${T("Odpowiedzi w Bombie mówi się na głos, a gospodarz klika dobra albo zła. Lista przykładów tylko mu podpowiada.")}</p>
+    <p class="muted" style="margin:8px 0 0;font-size:14px">${T("Odpowiedzi w Bombie mówi się na głos, a sędzia (trzeci gracz) klika Tak albo Nie. Lista przykładów tylko mu podpowiada.")}</p>
     <div class="actions"><button type="button" class="pill ghost" data-close>${T("anuluj")}</button><button class="pill orange">${T("zapisz")}</button></div>`,
     async fd => {
       const body = {prompt_pl: fd.get("prompt_pl") || "", prompt_en: fd.get("prompt_en") || "", answers_text: fd.get("answers") || "", kind: "bomba", actors: ($("#apick") && $("#apick").collect) ? $("#apick").collect() : null};
@@ -1131,7 +1131,7 @@ async function bombsPage(id) {
   const p = packs.find(x => x.id === id); if (!p) return (location.hash = "#/");
   const qs = await api(`/api/admin/packs/${id}/bombs`);
   $("#main").innerHTML = edHead(p, T("bomba: kategorie"), `<button class="pill orange" id="qnew">${T("nowa kategoria")}</button>`) + `
-    <p class="muted" style="margin:-6px 0 16px;font-size:15px">${T("Każda runda Bomby losuje jedną kategorię. Gracz z bombą mówi pasujący tytuł, gospodarz ocenia. Tryb działa od 1 kategorii.")}</p>
+    <p class="muted" style="margin:-6px 0 16px;font-size:15px">${T("Każda runda Bomby losuje jedną kategorię. Gracz z bombą mówi pasujący tytuł, sędzia ocenia. Tryb działa od 1 kategorii i wymaga 3 graczy w pokoju.")}</p>
     <div class="ed-grid">
       <div class="panel"><h2>${T("kategorie")} <span class="muted">(${qs.length})</span></h2>
         ${qs.length ? `<div class="qlist">${qs.map(q => `<div class="qq" data-id="${q.id}"><div class="row" style="justify-content:space-between;flex-wrap:nowrap;align-items:flex-start">

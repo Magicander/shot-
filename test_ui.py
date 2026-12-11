@@ -77,10 +77,14 @@ def call(code, who, action, **kw):
     return api(f"/api/rooms/{code}/{action}", {"pid": who["pid"], "token": who["token"], **kw})
 
 
-def shot(page, name):
+def get_modes(code, who):
+    return api(f"/api/rooms/{code}?pid={who['pid']}&token={who['token']}")["modes"]
+
+
+def shot(page, name, full=False):
     if SHOTS:
         SHOTS.mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=str(SHOTS / name))
+        page.screenshot(path=str(SHOTS / name), full_page=full)
 
 
 SAMPLER = """() => new Promise(res => {
@@ -347,6 +351,90 @@ try:
             page.wait_for_timeout(500)
             shot(page, f"licytacja-{'sukces' if verdict else 'porazka'}.png")
             ctx.close()
+        EMOJI_RE = "[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B50\u2B06\u2705\u274C]"
+        print("Bomba: trzech graczy, Dołącz, Podaj bombę, sędzia Tak/Nie, wybuch")
+        host, (bob, cyc) = mkroom(["bomba"], players=("Bob", "Cyc"))
+        code = host["code"]
+        call(code, host, "setup", modes=["bomba"], rounds=1, settings={"bomb_fuse": "short"})   # tryb wybieramy dopiero w trzy osoby
+        check(get_modes(code, host) == ["bomba"], "Bomba: w trzy osoby tryb da się wybrać")
+        people = {host["pid"]: host, bob["pid"]: bob, cyc["pid"]: cyc}
+        get = lambda who=host: api(f"/api/rooms/{code}?pid={who['pid']}&token={who['token']}")
+        # w dwie osoby tryb jest wyszarzony z komunikatem (inny pokój)
+        h2, (b2,) = mkroom(["bomba"])
+        ctx2, pg2 = open_player(browser, {"viewport": {"width": 1280, "height": 800}}, h2["code"], h2)
+        pg2.wait_for_selector(".modecard", timeout=8000)
+        bomb_card = pg2.locator(".modecard", has_text="Bomba")
+        check("off" in (bomb_card.get_attribute("class") or "") and "co najmniej 3 graczy" in bomb_card.text_content(), "w dwie osoby Bomba jest wyszarzona z komunikatem o 3 graczach")
+        check(bomb_card.locator("input").is_disabled(), "w dwie osoby Bomby nie da się zaznaczyć")
+        bomb_card.scroll_into_view_if_needed()
+        shot(pg2, "00-bomba-dwie-osoby-wyszarzona.png")
+        ctx2.close()
+        call(code, host, "start")
+        desk = {"viewport": {"width": 1280, "height": 800}}
+        mob = {"viewport": {"width": 390, "height": 780}, "device_scale_factor": 2, "is_mobile": True, "has_touch": True}
+        cA, pA = open_player(browser, desk, code, host)       # Ala: nie dołączy, zostanie sędzią
+        cB, pB = open_player(browser, mob, code, bob)        # Bob: telefon
+        cC, pC = open_player(browser, desk, code, cyc)       # Cyc: komputer
+        for pg in (pA, pB, pC):
+            pg.wait_for_selector("#bjoin", timeout=8000)
+        check(all(pg.is_visible("#bjoin") for pg in (pA, pB, pC)), "Bomba: wszyscy trzej widzą temat i przycisk Dołącz")
+        check(bool(pB.text_content(".qprompt")) and re.search(r"\d+ s", pB.text_content("#bjleft") or "") is not None, "Bomba: temat i odliczanie na ekranie dołączania")
+        check(pB.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), "Bomba: ekran dołączania bez poziomego przewijania na telefonie")
+        shot(pB, "01-dolacz-ekran-telefon.png", full=True)
+        shot(pC, "01-dolacz-ekran-komputer.png", full=True)
+        pB.click("#bjoin")
+        pB.wait_for_selector("#bjoin", state="detached", timeout=8000)
+        try:
+            pC.wait_for_function("document.querySelector('.bholder') && document.querySelector('.bholder').textContent.includes('Bob')", timeout=8000)
+        except Exception:
+            print("DBG", {k: get().get(k) for k in ("sub", "joined", "join_left")}, pC.text_content(".bholder"), pC.text_content("#dock"))
+            raise
+        check(pC.is_visible("#bjoin") and get()["sub"] == "join", "Bomba: po jednym dołączeniu drugi nadal widzi Dołącz, lont nie rusza")
+        shot(pB, "01b-dolaczyl-czeka.png", full=True)
+        pC.click("#bjoin")
+        pA.wait_for_selector("#bjoin", state="detached", timeout=8000)
+        st = get()
+        check(st["sub"] == "live" and st["judge"] == host["pid"] and sorted(j["id"] for j in st["joined"]) == sorted([bob["pid"], cyc["pid"]]), "Bomba: dwóch dołączyło, Ala jest sędzią")
+        pA.wait_for_selector("text=Jesteś sędzią", timeout=8000)
+        exs = get(host).get("examples")
+        check(exs is not None and "examples" not in get(bob) and "examples" not in get(cyc), "Bomba: przykładowe odpowiedzi dostaje tylko sędzia")
+        check(pA.locator("details.rules").count() == (1 if exs else 0) and pB.locator("details.rules").count() == 0 and pC.locator("details.rules").count() == 0, "Bomba: przykłady widać tylko u sędziego")
+        hold = get()["holder"]
+        hpage, hwho, opage = (pB, bob, pC) if hold == bob["pid"] else (pC, cyc, pB)
+        hpage.wait_for_selector("#bpass", timeout=8000)
+        check(not opage.is_visible("#bpass") and not pA.is_visible("#bpass"), "Bomba: Podaj bombę widzi tylko trzymający")
+        shot(hpage, "02-trzymajacy-podaj-bombe.png", full=True)
+        shot(pA, "02b-sedzia-czeka.png", full=True)
+        hpage.click("#bpass")
+        pA.wait_for_selector("#bok", timeout=8000)
+        check(pA.is_visible("#bbad") and not hpage.is_visible("#bok") and get()["paused"], "Bomba: sędzia ma Tak/Nie, lont stoi")
+        check("Poprawnie" in pA.text_content("#dock"), "Bomba: sędzia widzi pytanie Poprawnie?")
+        shot(pA, "03-sedzia-tak-nie.png", full=True)
+        shot(hpage, "03b-trzymajacy-czeka-na-sedziego.png", full=True)
+        pA.click("#bok")
+        opage.wait_for_selector("#bpass", timeout=8000)
+        st = get()
+        check(st["holder"] != hwho["pid"] and st["passes"] == 1 and not st["paused"], "Bomba: Tak - bomba u drugiego gracza, lont tyka")
+        opage.click("#bpass")
+        pA.wait_for_selector("#bbad", timeout=8000)
+        pA.click("#bbad")
+        opage.wait_for_selector("#bpass", timeout=8000)
+        st = get()
+        check(st["holder"] != hwho["pid"] and st["misses"] == 1 and st["sub"] == "live", "Bomba: Nie - bomba zostaje u tego samego gracza")
+        loser_id = st["holder"]
+        pA.wait_for_selector(".bombrev", timeout=45000)
+        st = get()
+        check(st["phase"] == "reveal" and st["answer"]["exploded"] and st["answer"]["loser"] == loser_id, "Bomba: wybuch u trzymającego")
+        pts = {p["id"]: p["score"] for p in st["players"]}
+        other_id = hwho["pid"]
+        check(pts[loser_id] == 0 and pts[other_id] == 600 and pts[host["pid"]] == 0, f"Bomba: przegrany 0, drugi gracz 600, sędzia 0 ({pts})")
+        opage.wait_for_selector(".bombrev", timeout=8000)
+        check(re.search(EMOJI_RE, pA.text_content("body") or "") is None and re.search(EMOJI_RE, pB.text_content("body") or "") is None, "Bomba: w interfejsie nie ma emoji")
+        check(pA.locator(".bombrev li").count() == 3 and "sędzia" in pA.locator(".bombrev").text_content(), "Bomba: wyniki z rolą sędziego")
+        shot(pA, "04-wybuch-wyniki-sedzia.png", full=True)
+        shot(opage, "04b-wybuch-wyniki-gracz.png", full=True)
+        for c in (cA, cB, cC):
+            c.close()
         EMOJI = "[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B50\u2B06\u2705\u274C]"
         for label, ctxargs in (("desktop", {"viewport": {"width": 1280, "height": 800}}),
                                ("mobile", {"viewport": {"width": 390, "height": 780}, "device_scale_factor": 2, "is_mobile": True, "has_touch": True})):

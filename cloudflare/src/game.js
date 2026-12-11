@@ -25,8 +25,11 @@ export function exampleLabel(a) {
   return (a.text || "") + (al.length ? ` (${al.join(", ")})` : "");
 }
 export const BOMB_FUSE = { short: [15, 30], normal: [20, 45], long: [35, 60] };
-export const BOMB_SURVIVE = 500, BOMB_ANSWER = 100, BOMB_DEBOUNCE = 0.6;
-export const BUZZ_MIN_MUSIC = 5, BUZZ_LEAD = 1.0, BUZZ_MAX = 1000, BUZZ_MIN = 500, CLIP_DEFAULT = 25;
+// BOMB_SURVIVE: drugi gracz z bombą po wybuchu; BOMB_JOIN_SECONDS: czas na Dołącz, potem losowanie brakujących;
+// BOMB_LEAVE_GRACE: tyle trwa brak gracza z bombą lub sędziego, zanim runda zostanie przerwana
+export const BOMB_SURVIVE = 500, BOMB_ANSWER = 100, BOMB_MIN_PLAYERS = 3, BOMB_JOIN_SECONDS = 15, BOMB_LEAVE_GRACE = 10;
+export const BUZZ_MIN_MUSIC = 5, BUZZ_LEAD = 1.0, BUZZ_POINTS = 500, CLIP_DEFAULT = 25;
+export const TITLE_MAX = { zoom: 500, plakat: 500 };   // Zoom i Plakat: max punktów, liniowo do 30% (150) pod koniec
 export const DURATION = { kadry: 3 * STAGE_SECONDS, zoom: 30, plakat: 30, top: TOP_OWN, rok: 25, kolejnosc: 40 };
 export const ACTOR_SECONDS = 6;
 export const MAX_ACTORS = 8;
@@ -110,7 +113,6 @@ export function normSettings(d) {
     titles: ["ui", "pl", "en", "both"].includes(d.titles) ? d.titles : "ui",
     bomb_fuse: Object.prototype.hasOwnProperty.call(BOMB_FUSE, d.bomb_fuse) ? d.bomb_fuse : "normal",
     buzz_answer: toInt(d.buzz_answer, 4, 20, 8),
-    bomb_check: d.bomb_check !== false,
     tm_time: phaseLimit(d.tm_time, 60, 1800, TM_TIME),
     tm_n: toInt(d.tm_n, TM_N_MIN, TM_N_MAX, TM_N),
   };
@@ -567,12 +569,29 @@ export class Game {
   onlineIds() { return Object.keys(this.r.players).filter(pid => this.isOnline(this.r.players[pid])); }
   pname(pid) { const p = this.r.players[pid]; return p ? p.name : null; }
 
+  // dostępność trybów z uwzględnieniem liczby graczy: Bomba wymaga trzech (dwóch z bombą i sędziego)
+  liveAvail() {
+    const r = this.r, av = { ...r.avail };
+    if (av.bomba && !STANDALONE.includes(r.kind) && av.bomba.ok) {
+      const n = this.onlineIds().length;
+      if (n < BOMB_MIN_PLAYERS) av.bomba = { ok: false, have: n, need: BOMB_MIN_PLAYERS, reason: "players" };
+    }
+    return av;
+  }
+  effModes() {
+    const r = this.r;
+    if (STANDALONE.includes(r.kind)) return r.modes.slice();
+    const av = this.liveAvail();
+    return r.modes.filter(k => av[k] && av[k].ok);
+  }
+
   // --- ustawienia
   configure(modes, rounds, settings) {
     const r = this.r;
     if (!["lobby", "final"].includes(r.phase)) return;
     if (modes != null && Array.isArray(modes)) {
-      const chosen = [...new Set(modes.filter(k => MODES.includes(k) && r.avail[k] && r.avail[k].ok))];
+      const live = this.liveAvail();
+      const chosen = [...new Set(modes.filter(k => MODES.includes(k) && live[k] && live[k].ok))];
       if (chosen.length) r.modes = chosen;
     }
     if (rounds != null) r.rounds = toInt(rounds, 1, MAX_ROUNDS, r.rounds);
@@ -591,12 +610,12 @@ export class Game {
 
   totalRounds() {
     const c = this.cfg, r = this.r;
-    if (c.per_mode) return Math.min(MAX_ROUNDS, r.modes.reduce((s, k) => s + (c.mode_rounds[k] || 1), 0));
+    if (c.per_mode) return Math.min(MAX_ROUNDS, this.effModes().reduce((s, k) => s + (c.mode_rounds[k] || 1), 0));
     return r.rounds;
   }
 
   planModes() {
-    const c = this.cfg, ms = this.r.modes.slice();
+    const c = this.cfg, ms = this.effModes();
     if (c.per_mode) {
       const seq = [];
       for (const k of ms) for (let i = 0; i < (c.mode_rounds[k] || 1); i++) seq.push(k);
@@ -632,7 +651,7 @@ export class Game {
 
   start(opts = {}) {
     const r = this.r;
-    if (!STANDALONE.includes(r.kind) && !r.modes.length) throw new GameError(400, "no modes");
+    if (!STANDALONE.includes(r.kind) && !this.effModes().length) throw new GameError(400, r.modes.includes("bomba") ? "Bomba potrzebuje co najmniej 3 graczy" : "no modes");
     if (r.kind === "most") {
       if (opts.pairs) r.mostPairs = opts.pairs.slice();
       if (opts.pair) r.mostPair = opts.pair;
@@ -757,9 +776,9 @@ export class Game {
       t.stopped = t.stopped || {};
       t.winner = null;
     } else if (t.mode === "bomba") {
-      const s = pl.length ? Math.floor(rnd() * pl.length) : 0;
-      Object.assign(t, { order: pl.slice(s).concat(pl.slice(0, s)), sub: "ready", holder: pl.length ? pl[s] : null, passes: 0,
-        answers: {}, wrong: {}, lit_at: null, fuse: null, fuse_end: null, heat_at: [], last: null, last_at: 0, loser: null, exploded: false, fuse_left: null, heat_left: null });
+      Object.assign(t, { sub: "join", joined: [], judge: null, order: [], holder: null, join_end: r.t0 + BOMB_JOIN_SECONDS, passes: 0,
+        answers: {}, wrong: {}, lit_at: null, fuse: null, fuse_end: null, heat_at: [], last: null, last_at: 0, loser: null, exploded: false,
+        aborted: null, gone_since: null, fuse_left: null, heat_left: null });
     } else if (t.mode === "hotbuzz") {
       Object.assign(t, { sub: "ready", ready: [], offset: 0, play_start: null, buzzer: null, answer_end: null,
         locked: [], tries: [], winner: null, win_pts: 0, buzz_pos: 0 });
@@ -844,8 +863,9 @@ export class Game {
       const k = Math.min(t.cast.length, Math.floor(el / step) + 1);
       return [Math.max(250, 1000 - 150 * (k - 1)), k];
     }
-    if (!t.dur) return [1000, 0];
-    return [Math.trunc(1000 * (1 - 0.7 * Math.min(1, el / t.dur))), 0];
+    const top = TITLE_MAX[t.mode] || 1000;
+    if (!t.dur) return [top, 0];
+    return [Math.trunc(top * (1 - 0.7 * Math.min(1, el / t.dur))), 0];
   }
   award(p, el) {
     const r = this.r;
@@ -888,8 +908,7 @@ export class Game {
       } else if (t.mode === "most") {
         if (t.winner) this.endRound();
       } else if (t.mode === "bomba") {
-        if (t.sub === "live" && t.fuse_end && n >= t.fuse_end) this.bombExplode();
-        else if (t.sub === "live" && this.bombHeat(n) !== (t.heat_seen || 0)) { t.heat_seen = this.bombHeat(n); r.version++; }
+        this.bombTick(n);
       } else if (t.mode === "hotbuzz") {
         this.buzzTick(n);
       } else if (this.hasTimer() && (el >= this.duration() || (act.length && act.every(p => p.ans !== null || p.got)))) this.endRound();
@@ -916,7 +935,9 @@ export class Game {
         if (t.done_at && this._licMatched() >= (t.bid || 0) && (t.bid || 0) > 0) marks.push(t.done_at + LIC_DONE_DELAY);
       }
     } else if (t.mode === "bomba") {
+      if (t.sub === "join") marks.push(t.join_end);
       if (t.sub === "live") marks.push(...(t.heat_at || []), t.fuse_end);
+      if (t.gone_since != null) marks.push(t.gone_since + BOMB_LEAVE_GRACE);
     } else if (t.mode === "hotbuzz") {
       if (t.sub === "play" && t.play_start != null) marks.push(t.play_start + (t.clip_len - t.offset));
       else if (t.sub === "answer" && t.answer_end) marks.push(t.answer_end);
@@ -934,43 +955,99 @@ export class Game {
     return (t.voice && t.mode !== "licytacja" ? null : n);
   }
 
-  // --- Bomba
+  // --- Bomba: dwóch graczy z bombą (kto pierwszy kliknie Dołącz), trzeci to sędzia
+  bombPickJudge(joined) {
+    const r = this.r, cands = this.onlineIds().filter(pid => !joined.includes(pid));
+    if (cands.includes(r.host)) return r.host;
+    return cands.length ? cands[0] : null;
+  }
+  // sędzia rundy; gdy wyznaczony wyszedł: gospodarz (jeśli nie ma bomby), inaczej najwcześniejszy gracz bez bomby
   bombJudge() {
-    const r = this.r;
-    return this.isOnline(r.players[r.host]) ? r.host : (this.onlineIds()[0] ?? null);
+    const r = this.r, t = r.task;
+    if (t.judge && this.isOnline(r.players[t.judge])) return t.judge;
+    return this.bombPickJudge(t.joined || []);
   }
   bombHeat(n = now()) {
     const t = this.r.task;
     if (t.sub !== "live") return 0;
     return (t.heat_at || []).filter(x => n >= x).length;
   }
-  bombNext(pid) {
-    const r = this.r, order = r.task.order.filter(x => r.players[x]);
-    if (!order.length) return null;
-    const i = order.indexOf(pid);
-    for (let k = 1; k <= order.length; k++) {
-      const c = order[(i + k + order.length) % order.length];
-      if (this.isOnline(r.players[c])) return c;
-    }
-    return pid;
+  bombOther(pid) {
+    const j = this.r.task.joined || [];
+    const o = j.find(x => x !== pid);
+    return o === undefined ? pid : o;
   }
-  bombLight(p) {
+  // runda przerwana (ktoś wyszedł albo za mało graczy): zostają tylko zdobyte +100, bez bonusu za wybuch
+  bombAbort(reason) {
+    const t = this.r.task;
+    if (t.aborted || t.exploded) return;
+    Object.assign(t, { aborted: reason, sub: "done" });
+    this.event("bombabort", "");
+    this.endRound();
+  }
+  bombProblem() {
     const r = this.r, t = r.task;
-    if (p.id !== this.bombJudge() || t.sub !== "ready") return { ok: false };
+    if (t.sub === "join") return this.onlineIds().length < BOMB_MIN_PLAYERS ? "players" : null;
+    if (!(t.joined || []).every(x => this.isOnline(r.players[x]))) return "left";
+    return this.bombJudge() === null ? "players" : null;
+  }
+  bombTick(n) {
+    const r = this.r, t = r.task, sub = t.sub;
+    if (sub !== "join" && sub !== "live" && sub !== "check") return;
+    if (sub === "join") {
+      const joined = t.joined.filter(x => this.isOnline(r.players[x]));
+      if (joined.length !== t.joined.length) { t.joined = joined; r.version++; }
+    }
+    const bad = this.bombProblem();
+    if (bad) {
+      // chwilowy zanik (odświeżenie karty, utrata połączenia) nie przerywa rundy od razu
+      if (t.gone_since == null) { t.gone_since = n; r.version++; }
+      else if (n - t.gone_since >= BOMB_LEAVE_GRACE) return this.bombAbort(bad);
+    } else if (t.gone_since != null) { t.gone_since = null; r.version++; }
+    if (sub === "join") {
+      if (n >= t.join_end) {
+        // brakujących dolosowujemy spośród obecnych; zawsze zostaje ktoś do sędziowania
+        const free = this.onlineIds().filter(x => !t.joined.includes(x)), pool = sample(free, free.length);
+        for (const pid of pool.slice(0, Math.max(0, 2 - t.joined.length))) this.bombAdd(pid);
+      }
+    } else if (sub === "live" && t.fuse_end && n >= t.fuse_end) this.bombExplode();
+    else if (sub === "live" && this.bombHeat(n) !== (t.heat_seen || 0)) { t.heat_seen = this.bombHeat(n); r.version++; }
+  }
+  bombAdd(pid) {
+    const r = this.r, t = r.task;
+    if (t.joined.includes(pid) || t.joined.length >= 2) return false;
+    t.joined.push(pid);
+    this.event("bombjoin", this.pname(pid) || "?");
+    if (t.joined.length === 2) this.bombLight();
+    r.version++;
+    return true;
+  }
+  bombJoin(p) {
+    const t = this.r.task;
+    if (t.sub !== "join" || !this.isOnline(p)) return { ok: false, reason: "late" };
+    if (t.joined.includes(p.id)) return { ok: true, already: true };
+    if (!this.bombAdd(p.id)) return { ok: false, reason: "full" };
+    return { ok: true, joined: true };
+  }
+  // dwóch graczy dołączyło: wyznaczamy sędziego, losujemy pierwszego trzymającego i zapalamy lont
+  bombLight() {
+    const r = this.r, t = r.task;
+    const judge = this.bombPickJudge(t.joined);
+    if (judge === null) return this.bombAbort("players");
     const n = now();
     const [lo, hi] = BOMB_FUSE[this.cfg.bomb_fuse] || BOMB_FUSE.normal;
     const fuse = r2(lo + rnd() * (hi - lo));
     const h1 = Math.min(10 + rnd() * 6, fuse * 0.6), h2 = Math.min(5 + rnd() * 3, h1 * 0.6), h3 = Math.min(2 + rnd() * 1.5, h2 * 0.6);
     const end = n + fuse;
-    if (!this.isOnline(r.players[t.holder])) t.holder = this.bombNext(t.holder) || t.holder;
-    Object.assign(t, { sub: "live", lit_at: n, fuse, fuse_end: end, heat_at: [end - h1, end - h2, end - h3] });
+    t.order = t.joined.slice();
+    Object.assign(t, { judge, holder: choice(t.joined), sub: "live", lit_at: n, fuse, fuse_end: end, heat_at: [end - h1, end - h2, end - h3] });
     this.event("bomb", this.pname(t.holder) || "?");
-    return { ok: true };
+    r.version++;
   }
-  bombPause(p) {
+  // trzymający powiedział odpowiedź i klika "Podaj bombę": lont staje, sędzia ocenia
+  bombPass(p) {
     const r = this.r, t = r.task, n = now();
-    if (!this.cfg.bomb_check) return { ok: false };
-    if (p.id !== this.bombJudge() || t.sub !== "live") return { ok: false };
+    if (t.sub !== "live" || p.id !== t.holder) return { ok: false };
     if (!t.fuse_end || n >= t.fuse_end) { this.bombExplode(); return { ok: false, late: true }; }
     t.fuse_left = t.fuse_end - n;
     t.heat_left = (t.heat_at || []).map(x => x - n);
@@ -979,33 +1056,21 @@ export class Game {
     this.event("bombcheck", p.name);
     return { ok: true, paused: true };
   }
-  bombResume(p, silent = false) {
+  // sędzia: Tak = bomba do drugiego gracza (+100 dla odpowiadającego), Nie = zostaje u tego samego; lont rusza dalej
+  bombVerdict(p, yes) {
     const r = this.r, t = r.task, n = now();
-    if (p.id !== this.bombJudge() || t.sub !== "check") return { ok: false };
+    if (t.sub !== "check" || p.id !== this.bombJudge()) return { ok: false };
     if (t.fuse_left == null) return { ok: false };
     t.fuse_end = n + t.fuse_left;
     t.heat_at = (t.heat_left || []).map(x => n + x);
     t.fuse_left = t.heat_left = null;
     t.sub = "live";
-    if (!silent) this.event("bombresume", p.name);
-    else r.version++;
-    return { ok: true };
-  }
-  bombVerdict(p, yes) {
-    const r = this.r, t = r.task;
-    if (t.sub === "check") {
-      if (!this.bombResume(p, true).ok) return { ok: false };
-    }
-    if (p.id !== this.bombJudge() || t.sub !== "live") return { ok: false };
-    const n = now();
-    if (n >= t.fuse_end) { this.bombExplode(); return { ok: false, late: true }; }
-    if (n - (t.last_at || 0) < BOMB_DEBOUNCE) return { ok: false, fast: true };
     const holder = t.holder;
     t.last_at = n;
     if (yes) {
       t.answers[holder] = (t.answers[holder] || 0) + 1;
       t.passes++;
-      t.holder = this.bombNext(holder);
+      t.holder = this.bombOther(holder);
       t.last = "ok";
       this.event("bombpass", this.pname(holder) || "?");
     } else {
@@ -1014,11 +1079,13 @@ export class Game {
       if (r.players[holder]) r.players[holder].wrong++;
       this.event("wrong", this.pname(holder) || "?");
     }
+    t.heat_seen = this.bombHeat(n);
+    r.version++;
     return { ok: true, holder: t.holder };
   }
   bombExplode() {
     const t = this.r.task;
-    if (t.exploded) return;
+    if (t.exploded || t.aborted) return;
     Object.assign(t, { exploded: true, sub: "boom", loser: t.holder });
     this.event("boom", this.pname(t.loser) || "?");
     this.endRound();
@@ -1076,8 +1143,7 @@ export class Game {
       const text = String(d.text || "").slice(0, 120);
       const matchLang = (lang === "pl" || ["pl", "both"].includes(this.cfg.titles)) ? "pl" : lang;
       if (movieDistance(text, t.movie, matchLang) === null) { this.buzzMiss(p.id, false, text); return { ok: true, correct: false }; }
-      const frac = Math.max(0, Math.min(1, (t.buzz_pos || 0) / Math.max(1, t.clip_len)));
-      t.win_pts = Math.round(BUZZ_MAX - (BUZZ_MAX - BUZZ_MIN) * frac);
+      t.win_pts = BUZZ_POINTS;
       t.winner = p.id;
       t.tries.push({ pid: p.id, ok: true, text: text.slice(0, 60), timeout: false });
       t.sub = "done";
@@ -1156,7 +1222,7 @@ export class Game {
     } else if (t.mode === "bomba") {
       for (const pid of Object.keys(r.players)) {
         let v = BOMB_ANSWER * ((t.answers || {})[pid] || 0);
-        if (t.exploded && pid !== t.loser) v += BOMB_SURVIVE;
+        if (t.exploded && pid !== t.loser && (t.joined || []).includes(pid)) v += BOMB_SURVIVE;
         pts[pid] = v * x;
       }
     } else if (t.mode === "hotbuzz") {
@@ -1605,9 +1671,8 @@ export class Game {
       return { ok: false };
     }
     if (mode === "bomba") {
-      if (d.light) return this.bombLight(p);
-      if (d.check) return this.bombPause(p);
-      if (d.resume) return this.bombResume(p);
+      if (d.join) return this.bombJoin(p);
+      if (d.pass) return this.bombPass(p);
       if ("verdict" in d) return this.bombVerdict(p, !!d.verdict);
       return { ok: false };
     }
@@ -1650,7 +1715,7 @@ export class Game {
       kind: r.kind || "pack",
       host: r.host, me: me ? me.id : null, feed: r.feed.slice(-6),
       stage_seconds: STAGE_SECONDS, reveal_seconds: REVEAL_SECONDS,
-      modes: r.modes, avail: r.avail, all_modes: STANDALONE.includes(r.kind) ? [r.kind] : MODES, min_top: topNeed(this.cfg),
+      modes: this.effModes(), avail: this.liveAvail(), all_modes: STANDALONE.includes(r.kind) ? [r.kind] : MODES, min_top: topNeed(this.cfg),
       settings: this.cfg, max_rounds: MAX_ROUNDS,
       players: players.map(p => ({
         id: p.id, name: p.name, score: p.score, online: this.isOnline(p),
@@ -1796,15 +1861,20 @@ export class Game {
           });
         }
       } else if (mode === "bomba") {
-        const judge = this.bombJudge(), isJudge = !!(me && me.id === judge), q = t.q;
+        const joined = t.joined, q = t.q;
+        const judge = t.sub !== "join" ? this.bombJudge() : null;
+        const isJudge = !!(me && judge && me.id === judge), mine = !!(me && joined.includes(me.id));
         const paused = t.sub === "check";
         const heat = paused ? (t.heat_seen || 0) : this.bombHeat(n);
         Object.assign(out, {
           sub: t.sub, prompt: Game.prompt(q, lang), faces: questionFaces(q, this.actors),
           holder: t.holder, holder_name: this.pname(t.holder),
-          judge, judge_name: this.pname(judge), can_judge: isJudge,
-          can_check: !!(isJudge && t.sub === "live" && this.cfg.bomb_check),
-          can_resume: !!(isJudge && paused), paused,
+          judge, judge_name: this.pname(judge), can_judge: isJudge, can_verdict: !!(isJudge && paused), paused,
+          role: isJudge ? "judge" : mine ? "bomb" : (t.sub !== "join" ? "watch" : null),
+          can_join: !!(t.sub === "join" && me && !mine && joined.length < 2),
+          can_pass: !!(t.sub === "live" && me && me.id === t.holder),
+          joined: joined.map(pid => ({ id: pid, name: this.pname(pid) })),
+          join_left: t.sub === "join" ? Math.max(0, r1(t.join_end - n)) : null, join_seconds: BOMB_JOIN_SECONDS,
           heat, passes: t.passes,
           misses: Object.values(t.wrong || {}).reduce((a, b) => a + b, 0), last: t.last, last_at: t.last_at ? r2(n - t.last_at) : null, fuse_choice: this.cfg.bomb_fuse,
           order: t.order.filter(pid => r.players[pid]).map(pid => ({ id: pid, name: r.players[pid].name,
@@ -1892,9 +1962,10 @@ export class Game {
     if (mode === "bomba") {
       Object.assign(ans, {
         prompt: Game.prompt(t.q, lang), faces: questionFaces(t.q, this.actors),
-        exploded: !!t.exploded, loser: t.loser, loser_name: this.pname(t.loser),
+        exploded: !!t.exploded, aborted: t.aborted || null, judge_name: this.pname(t.judge), loser: t.loser, loser_name: this.pname(t.loser),
         passes: t.passes, examples: (t.q.answers || []).map(exampleLabel).slice(0, 30),
         results: players.map(p => ({ id: p.id, name: p.name, ok: (t.answers || {})[p.id] || 0, lost: p.id === t.loser,
+          role: (t.joined || []).includes(p.id) ? "bomb" : p.id === t.judge ? "judge" : "watch",
           points: p.history.length ? p.history[p.history.length - 1] : 0 })),
       });
     }

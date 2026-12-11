@@ -297,15 +297,15 @@ function playerList(players, opts = {}) {
 /* ---------------- tryby ---------------- */
 const MODE_INFO = {
   kadry: ["Kadry", "Trzy kadry z filmu, od najtrudniejszego. Im szybciej zgadniesz, tym więcej punktów."],
-  zoom: ["Zoom", "Mocne zbliżenie fragmentu kadru, które powoli się oddala. Zgadnij tytuł jak najwcześniej."],
+  zoom: ["Zoom", "Mocne zbliżenie fragmentu kadru, które powoli się oddala. Zgadnij tytuł jak najwcześniej: od 500 pkt na starcie do 150 pkt pod koniec rundy, pierwszy dostaje jeszcze +100."],
   licytacja: ["Licytacja", "Pytanie z listą odpowiedzi. Gracze licytują po kolei. Zwycięzca wymienia odpowiedzi, a timer puszcza przeciwnik. Sprawdzający klika Poprawnie albo Źle od razu. Gdy wszyscy ocenią, gra pokazuje wyniki i gospodarz klika dalej. Sukces: 200 pkt za każdą zadeklarowaną. Porażka: 0 pkt, pozostali nie dostają nic."],
   rok: ["Który rok", "Podaj rok premiery. Dokładny rok to 1000 pkt, każdy rok różnicy zabiera około 30 procent, ponad 8 lat to zero."],
   kolejnosc: ["Ułóż po kolei", "Ułóż 4 filmy od najstarszego do najnowszego. 250 pkt za każde dobre miejsce."],
-  plakat: ["Plakat", "Plakat odsłania się stopniowo. Im wcześniej zgadniesz, tym więcej punktów."],
+  plakat: ["Plakat", "Plakat odsłania się stopniowo. Im wcześniej zgadniesz, tym więcej punktów: od 500 pkt na starcie do 150 pkt pod koniec rundy, pierwszy dostaje jeszcze +100."],
   aktorzy: ["Aktorzy", "Obsada pojawia się po kolei, od najmniej znanych nazwisk. Mniej nazwisk na ekranie to więcej punktów."],
   top: ["Top", "Najpierw układacie własną topkę tych samych filmów, od najlepszego do najgorszego (przeciągnij kafelki). Potem odtwarzacie topkę wylosowanego gracza. Za każdy film: pełne punkty za dokładne miejsce, o 1 mniej za każde miejsce pomyłki."],
-  bomba: ["Bomba", "Kategoria na ekranie, bomba krąży między graczami. Kto ją ma, mówi na głos pasujący tytuł, a gospodarz klika dobra albo zła. Dobra: +100 pkt i bomba idzie dalej. Lont jest ukryty i losowy. Kto ją trzyma przy wybuchu, przegrywa rundę, reszta dostaje po 500 pkt."],
-  hotbuzz: ["Hot buzz", "Leci muzyka z filmu, u wszystkich naraz. Kto pierwszy wciśnie buzzer (spacja na komputerze), wpisuje tytuł. Dobrze: do 1000 pkt, im wcześniej, tym więcej. Źle: buzzer blokuje się do końca rundy, a muzyka gra dalej dla reszty."],
+  bomba: ["Bomba", "Zawsze we trzy osoby. Na ekranie jest kategoria i przycisk Dołącz: pierwsze dwie osoby, które go klikną, grają, trzecia jest sędzią. Kto trzyma bombę, mówi na głos pasujący tytuł i klika Podaj bombę. Lont staje, a sędzia klika Tak (bomba idzie do drugiego gracza, +100 pkt) albo Nie (bomba wraca do tego samego gracza). Lont jest ukryty i losowy. Kto trzyma bombę przy wybuchu, przegrywa, a drugi gracz dostaje 500 pkt."],
+  hotbuzz: ["Hot buzz", "Leci muzyka z filmu, u wszystkich naraz. Kto pierwszy wciśnie buzzer (spacja na komputerze), wpisuje tytuł. Dobrze: 500 pkt, bez względu na to, kiedy wcisnął. Źle: buzzer blokuje się do końca rundy, a muzyka gra dalej dla reszty."],
   topmaker: ["Topmaker", "Wszyscy dostają to samo zadanie, np. najlepsze filmy 2020 roku, i wpisują własną topkę. Potem oceniacie cudze topki gwiazdkami (swojej nie oceniasz). Punkty: średnia gwiazdek x 100, a najlepsza topka dostaje jeszcze 300."],
   most: ["Filmrun", "Dostajecie dwóch znanych aktorów. Start otwiera profil pierwszego (Filmweb po polsku, IMDb po angielsku). Na tamtej stronie szukacie drugiego aktora, chodząc po filmach i obsadzie. Kto pierwszy wróci i wciśnie Stop, wygrywa rundę. Ruchy na Filmwebie/IMDb są poza naszą stroną — nie śledzimy ścieżki."],
 };
@@ -315,6 +315,7 @@ function modeHint(k, a) {
   return T({disabled: "Wyłączony przez admina dla tego pakietu.",
     questions: "Brak pytań do licytacji. Admin dodaje je w edytorze trybów.",
     bombs: "Brak kategorii do Bomby. Admin dodaje je w edytorze trybów.",
+    players: "Bomba wymaga co najmniej {need} graczy: dwóch z bombą i sędziego (jest {have}).",
     music: "Potrzeba {need} filmów z muzyką (jest {have}). Admin pobiera muzykę lokalnie w edytorze trybów.",
     frames: "Potrzebny co najmniej {need} film z kadrami (jest {have}).",
     movies: "Potrzeba co najmniej {need} filmów w pakiecie (jest {have}).",
@@ -429,7 +430,7 @@ function roundKey() {
   return [S.mode, S.stage, got, (S.cast || []).length, S.hint_year, S.sub, (S.found || []).length, JSON.stringify(S.mine ?? null),
     claims, S.can_claim, S.can_peek, !!S.solution, S.judge, S.turn, S.bid, (S.history || []).length, S.can_count, S.closing === null ? "" : "c",
     S.bidder, S.untimed, !!S.can_advance, S.holder, S.passes, S.misses, S.can_judge, S.buzzer, (S.locked || []).join(), (S.ready || []).length, (S.tries || []).length, S.timer_started, S.can_start_timer, S.can_verdict,
-    S.can_start, S.can_stop, S.winner, S.rerolls || 0, !!S.can_reroll, (S.start && S.start.id) || "", (S.goal && S.goal.id) || "", (S.started_names || []).join(), (S.back_names || S.stopped_names || []).join()].join(",");
+    (S.joined || []).map(j => j.id).join("+"), S.can_join, S.can_pass, S.role, S.can_start, S.can_stop, S.winner, S.rerolls || 0, !!S.can_reroll, (S.start && S.start.id) || "", (S.goal && S.goal.id) || "", (S.started_names || []).join(), (S.back_names || S.stopped_names || []).join()].join(",");
 }
 function shellKey() {
   if (S.phase === "lobby")
@@ -534,9 +535,8 @@ function settingsPanel() {
        <p class="muted small-note licinput-note">${(c.lic_input || "type") === "voice" ? T("Odpowiadający tylko mówi. Pozostali słuchają i oceniają, a sędzia może odhaczać odpowiedzi z listy.") : T("Odpowiadający wpisuje tytuły, a gra sprawdza je z listą na żywo.")}</p>
        <div class="sub2"><span>${T("czas na odpowiedź")}</span>${seg("lic_answer", [20, 30, 45, 60].map(n => [n, sec(n)]), c.lic_answer, dis)}</div>
        <div class="sub2"><span>${T("czas na turę")}</span>${seg("lic_bid", [5, 10, 15, 20].map(n => [n, sec(n)]), c.lic_bid, dis)}</div>`) : "",
-    S.modes.includes("bomba") ? grp(T("Bomba"), T("Lont jest ukryty i losowy w każdej rundzie. Tykanie przyspiesza pod koniec, ale nikt nie zna dokładnego czasu. „Sprawdzam” zatrzymuje lont, żeby gospodarz mógł zweryfikować odpowiedź."),
-      seg("bomb_fuse", [["short", T("krótki (15-30 s)")], ["normal", T("normalny (20-45 s)")], ["long", T("długi (35-60 s)")]], c.bomb_fuse || "normal", dis) +
-      `<div class="sub2"><span>${T("Sprawdzam w Bombie")}</span><label class="toggle"><input type="checkbox" id="bombcheck" ${c.bomb_check !== false ? "checked" : ""} ${d}><span>${c.bomb_check !== false ? T("włączone") : T("wyłączone")}</span></label></div>`) : "",
+    S.modes.includes("bomba") ? grp(T("Bomba"), T("Lont jest ukryty i losowy w każdej rundzie. Tykanie przyspiesza pod koniec, ale nikt nie zna dokładnego czasu. Gdy trzymający podaje bombę, lont się zatrzymuje, aż sędzia oceni odpowiedź."),
+      seg("bomb_fuse", [["short", T("krótki (15-30 s)")], ["normal", T("normalny (20-45 s)")], ["long", T("długi (35-60 s)")]], c.bomb_fuse || "normal", dis)) : "",
     S.modes.includes("hotbuzz") ? grp(T("Hot buzz"), T("Ile czasu ma na wpisanie tytułu ten, kto pierwszy wcisnął buzzer."),
       seg("buzz_answer", [5, 8, 12, 15].map(n => [n, sec(n)]), c.buzz_answer || 8, dis)) : "",
     S.modes.includes("top") ? grp(T("Top"), T("Za każdy film: {n} pkt za dokładne miejsce, o 1 mniej za każde miejsce pomyłki (minimum 0). Przy {n} filmach maksimum to {m}.", {n: c.top_n || 5, m: (c.top_n || 5) * (c.top_n || 5)}),
@@ -637,7 +637,6 @@ function renderLobby(v) {
   sp.querySelectorAll("[data-mr]").forEach(x => x.onchange = () => patch({mode_rounds: {...S.settings.mode_rounds, [x.dataset.mr]: +x.value}}));
   if ($("#permode")) $("#permode").onchange = e => patch({per_mode: e.target.checked});
   if ($("#hints")) $("#hints").onchange = e => patch({hints: e.target.checked});
-  if ($("#bombcheck")) $("#bombcheck").onchange = e => patch({bomb_check: e.target.checked});
   sp.querySelectorAll("[data-mv]").forEach(b => b.onclick = e => {
     e.preventDefault();
     const ms = S.modes.slice(), i = ms.indexOf(b.dataset.mv), j = i + +b.dataset.d;
@@ -657,7 +656,7 @@ function feedText(f) {
     bidwin:"{name} wygrywa licytację: {pts}", answered:"{name} odpowiada", claim:"{name}: Mam!", wrong:"{name}: pudło",
     pass:"{name} pasuje", reroll:"{name} losuje nową parę aktorów", tmtask:"{name} zmienia zadanie", bomb:"{name} trzyma bombę", bombpass:"{name} zalicza",
     boom:"{name}: bomba wybuchła", buzz:"{name}: buzz!",
-    bombcheck:"{name} sprawdza odpowiedź", bombresume:"{name} wznawia lont"}[f.k] || "{name}", {name:f.name, pts:f.pts});
+    bombcheck:"{name} podaje bombę", bombjoin:"{name} dołącza do bomby", bombabort:"Runda przerwana"}[f.k] || "{name}", {name:f.name, pts:f.pts});
 }
 function me() { return S.players.find(p => p.id === S.me) || {}; }
 
@@ -941,7 +940,7 @@ document.addEventListener("keydown", e => {
   const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement && document.activeElement.tagName);
   if (S.mode === "hotbuzz" && e.code === "Space" && !typing && !e.repeat) { e.preventDefault(); buzzNow(); }
   const onButton = document.activeElement && document.activeElement.tagName === "BUTTON";
-  if (S.mode === "bomba" && S.can_judge && (S.sub === "live" || S.sub === "check") && !typing && !e.repeat && !(onButton && (e.key === "Enter" || e.key === " "))) {
+  if (S.mode === "bomba" && S.can_verdict && S.sub === "check" && !typing && !e.repeat && !(onButton && (e.key === "Enter" || e.key === " "))) {
     if (e.key === "ArrowRight" || e.key === "Enter") { e.preventDefault(); guessAct({verdict: true}); }
     else if (e.key === "ArrowLeft" || e.key === "Backspace") { e.preventDefault(); guessAct({verdict: false}); }
   }
@@ -1086,6 +1085,9 @@ function tickSound(when, heat) {
 function bombFrame() {
   const live = S.phase === "round" && S.mode === "bomba" && S.sub === "live";
   const el = $("#bomb"); if (el) el.dataset.heat = live ? S.heat : "x";
+  const jl = $("#bjleft");
+  if (jl && S.phase === "round" && S.mode === "bomba" && S.sub === "join" && S.join_left != null)
+    jl.textContent = T("{n} s", {n: Math.max(0, Math.ceil(S.join_left - (performance.now() - localT0) / 1000))});
   if (!live || !audioOk()) { AUD.nextTick = 0; return; }
   if (!AUD.tick) AUD.tick = setInterval(() => {
     if (!S || S.mode !== "bomba" || S.phase !== "round" || S.sub !== "live" || !audioOk()) { AUD.nextTick = 0; return; }
@@ -1112,51 +1114,70 @@ const BOMB_SVG = `<svg viewBox="0 0 200 200" class="bombsvg" aria-hidden="true">
   <circle cx="92" cy="118" r="66" fill="#1B1712"/>
   <ellipse cx="66" cy="92" rx="16" ry="10" fill="#FCFAF5" opacity=".22" transform="rotate(-35 66 92)"/></svg>`;
 function renderBomb(m) {
-  const mine = S.holder === S.me, judge = S.can_judge;
+  const sub = S.sub, mine = S.holder === S.me, judge = S.can_judge, isBomber = S.role === "bomb", pausedNow = sub === "check";
   const bad = S.last === "bad" && S.last_at != null && S.last_at < 2;
-  const order = `<ol class="border bomborder">${(S.order || []).map(o => `<li class="${o.id === S.holder ? "cur" : ""} ${o.online ? "" : "off"}">${esc(o.name)}${o.ok ? ` <b>${o.ok}</b>` : ""}</li>`).join("")}</ol>`;
-  const who = S.sub === "ready" ? T("Bomba zaczyna u: {name}", {name: esc(S.holder_name || "?")})
-    : mine ? T("Masz bombę! Mów tytuł na głos.") : T("Bomba u: {name}", {name: esc(S.holder_name || "?")});
-  const stage = `<div class="stage textstage bombstage ${S.sub} ${mine ? "mine" : ""} ${bad ? "bad" : ""} ${S.paused ? "paused" : ""}"><span class="lvl">${T("bomba · kategoria")}</span>${soundBtn()}
+  const names = (S.joined || []).map(j => esc(j.name));
+  const order = sub === "join"
+    ? `<ol class="border bomborder">${names.map(n => `<li class="cur">${n}</li>`).join("")}</ol>`
+    : `<ol class="border bomborder">${(S.order || []).map(o => `<li class="${o.id === S.holder ? "cur" : ""} ${o.online ? "" : "off"}">${esc(o.name)}${o.ok ? ` <b>${o.ok}</b>` : ""}</li>`).join("")}</ol>
+       <p class="muted small-note bjudge">${T("Sędzia: {name}", {name: esc(S.judge_name || "?")})}</p>`;
+  const who = sub === "join" ? (names.length ? T("Dołączyli: {list}", {list: names.join(", ")}) : T("Kto dołączy do gry?"))
+    : pausedNow ? T("{name} podał bombę. Sędzia ocenia odpowiedź.", {name: esc(S.holder_name || "?")})
+    : mine ? T("Masz bombę! Powiedz tytuł na głos i kliknij Podaj bombę.") : T("Bomba u: {name}", {name: esc(S.holder_name || "?")});
+  const stage = `<div class="stage textstage bombstage ${sub} ${mine ? "mine" : ""} ${bad ? "bad" : ""} ${pausedNow ? "paused" : ""}"><span class="lvl">${T("bomba · kategoria")}</span>${soundBtn()}
     <h2 class="ytitle qprompt">${esc(S.prompt)}</h2>${facesHtml(S.faces)}
-    <div class="bomb" id="bomb" data-heat="${S.sub === "live" ? S.heat : "x"}">${BOMB_SVG}</div>
+    <div class="bomb" id="bomb" data-heat="${sub === "live" ? S.heat : "x"}">${BOMB_SVG}</div>
     <p class="bholder">${who}</p>
     ${bad ? `<p class="bflash">${T("Zła odpowiedź, próbuj dalej!")}</p>` : ""}
-    ${S.paused ? `<p class="bpause">${T("Lont zatrzymany. Gospodarz sprawdza odpowiedź.")}</p>` : ""}
+    ${pausedNow ? `<p class="bpause">${T("Lont zatrzymany. Sędzia ocenia odpowiedź.")}</p>` : ""}
     ${order}
     ${judge && S.examples && S.examples.length ? `<details class="rules"><summary>${T("przykładowe odpowiedzi (widzisz tylko ty)")}</summary><p class="muted small-note">${S.examples.map(esc).join(", ")}</p></details>` : ""}
     </div>`;
   let dock;
-  if (S.sub === "ready") {
-    dock = judge ? `<button type="button" class="pill orange big" id="blight" style="width:100%">${T("zapal lont")}</button><p class="muted small-note center">${T("Lont jest losowy, nikt nie zna czasu. Ty oceniasz odpowiedzi.")}</p>`
-      : waitBox(T("Za chwilę start"), T("{name} zapala lont i ocenia odpowiedzi.", {name: esc(S.judge_name || "?")}));
+  if (sub === "join") {
+    dock = S.can_join
+      ? `<button type="button" class="pill orange big" id="bjoin" style="width:100%">${T("Dołącz")}</button>
+         <p class="muted small-note center">${T("Dołączają pierwsze dwie osoby. Trzecia jest sędzią.")} <b id="bjleft"></b></p>`
+      : isBomber ? waitBox(T("Jesteś w grze"), T("Czekamy na drugiego gracza. Brakujących wylosujemy po {n} s.", {n: S.join_seconds || 15}))
+      : waitBox(T("Zaczynamy"), T("Brakujących graczy wylosujemy po {n} s.", {n: S.join_seconds || 15}));
+  } else if (S.can_verdict) {
+    dock = `<p class="judgehint">${T("{name} podał bombę. Poprawnie?", {name: esc(S.holder_name || "?")})}</p>
+      <div class="verdict-row bombjudge"><button type="button" class="pill ghost big" id="bbad">${T("Nie")}</button><button type="button" class="pill orange big" id="bok">${T("Tak")}</button></div>
+      ${matchMedia("(pointer:fine)").matches ? `<p class="muted small-note center">${T("Klawiatura: strzałka w prawo = Tak, w lewo = Nie")}</p>` : ""}`;
+  } else if (S.can_pass) {
+    dock = `<button type="button" class="pill orange big" id="bpass" style="width:100%">${T("Podaj bombę")}</button>
+      <p class="muted small-note center">${T("Powiedz tytuł na głos, potem kliknij. Lont się zatrzyma, a sędzia oceni odpowiedź.")}</p>`;
+  } else if (pausedNow) {
+    dock = judge ? waitBox(T("Sędzia ocenia"), T("Czekamy na ocenę."))
+      : mine ? waitBox(T("Podałeś bombę"), T("Sędzia ocenia twoją odpowiedź. Lont stoi."))
+      : waitBox(T("Sędzia ocenia"), T("{name} czeka na ocenę. Lont stoi.", {name: esc(S.holder_name || "?")}));
   } else if (judge) {
-    const chk = S.can_check ? `<button type="button" class="pill light" id="bcheck">${T("Sprawdzam")}</button>` : (S.can_resume ? `<button type="button" class="pill light" id="bresume">${T("Wznów")}</button>` : "");
-    const dockPause = S.paused ? `<p class="bpause dockpause">${T("Lont zatrzymany. Gospodarz sprawdza odpowiedź.")}</p>` : "";
-    dock = `${dockPause}${chk}<p class="judgehint">${S.paused ? T("Sprawdź odpowiedź, potem zalicz albo wznów lont.") : T("{name} mówi tytuł. Pasuje do kategorii?", {name: esc(S.holder_name || "?")})}</p>
-      <div class="verdict-row bombjudge"><button type="button" class="pill ghost big" id="bbad">${T("zła")}</button><button type="button" class="pill orange big" id="bok">${T("dobra")}</button></div>
-      ${matchMedia("(pointer:fine)").matches ? `<p class="muted small-note center">${T("Klawiatura: strzałka w prawo = dobra, w lewo = zła")}</p>` : ""}`;
+    dock = waitBox(T("Jesteś sędzią"), T("{name} mówi odpowiedź. Zapytam cię, czy jest poprawna.", {name: esc(S.holder_name || "?")}));
+  } else if (isBomber) {
+    dock = waitBox(T("Nie masz bomby"), T("Przygotuj tytuł, zanim do ciebie trafi."));
   } else {
-    dock = mine ? waitBox(T("Mów tytuł na głos!"), T("Gospodarz zaliczy odpowiedź i bomba pójdzie dalej."))
-      : waitBox(T("Nie masz bomby"), T("Przygotuj tytuł, zanim do ciebie trafi."));
+    dock = waitBox(T("Oglądasz"), T("Gra: {list}. Sędzia: {name}.", {list: names.join(", "), name: esc(S.judge_name || "?")}));
   }
   return [stage, dock];
 }
 function wireBomb() {
   if ($("#snd")) $("#snd").onclick = () => unlockAudio();
-  if ($("#blight")) $("#blight").onclick = () => { unlockAudio(); guessAct({light: true}); };
+  if ($("#bjoin")) $("#bjoin").onclick = () => { unlockAudio(); guessAct({join: true}); };
+  if ($("#bpass")) $("#bpass").onclick = () => guessAct({pass: true});
   if ($("#bok")) $("#bok").onclick = () => guessAct({verdict: true});
   if ($("#bbad")) $("#bbad").onclick = () => guessAct({verdict: false});
-  if ($("#bcheck")) $("#bcheck").onclick = () => guessAct({check: true});
-  if ($("#bresume")) $("#bresume").onclick = () => guessAct({resume: true});
   if (S.last === "bad" && S.last_at != null && S.last_at < 2) setTimeout(() => { const st = $(".bombstage"); if (st) st.classList.remove("bad"); const f = $(".bflash"); if (f) f.remove(); }, Math.max(300, (2 - S.last_at) * 1000));
   bombFrame();
 }
 function renderBombReveal(a) {
-  const rows = (a.results || []).slice().sort((x, y) => y.points - x.points).map(r => `<li class="${r.lost ? "miss" : ""}"><b>${esc(r.name)}</b><span>${r.lost ? T("bomba wybuchła w rękach") : T("dobre odpowiedzi: {n}", {n: r.ok})}</span><span class="sc">+${r.points}</span></li>`).join("");
+  const label = r => r.lost ? T("bomba wybuchła w rękach") : r.role === "judge" ? T("sędzia") : r.role === "watch" ? T("ogląda") : T("dobre odpowiedzi: {n}", {n: r.ok});
+  const rows = (a.results || []).slice().sort((x, y) => y.points - x.points).map(r => `<li class="${r.lost ? "miss" : ""}"><b>${esc(r.name)}</b><span>${label(r)}</span><span class="sc">+${r.points}</span></li>`).join("");
+  const why = a.aborted === "left" ? T("Gracz z bombą wyszedł z gry.") : T("Za mało graczy, żeby grać dalej.");
   return `<div class="bombrev"><p class="muted qprompt-r">${esc(a.prompt || "")}</p>${facesHtml(a.faces)}
-    <h2>${a.exploded ? T("bum!") : T("runda pominięta")}</h2>
+    <h2>${a.exploded ? T("bum!") : a.aborted ? T("runda przerwana") : T("runda pominięta")}</h2>
     ${a.exploded ? `<p class="bloser">${T("Bomba wybuchła u: {name}", {name: `<b>${esc(a.loser_name || "?")}</b>`})}</p>` : ""}
+    ${a.aborted ? `<p class="muted small-note">${why}</p>` : ""}
+    ${a.judge_name ? `<p class="muted small-note">${T("Sędzia: {name}", {name: esc(a.judge_name)})}</p>` : ""}
     <div class="year">${T("podania: {n}", {n: a.passes || 0})}</div>
     <ul class="guesses">${rows}</ul>
     ${(a.examples || []).length ? `<p class="muted small-note">${T("Przykłady: {list}", {list: a.examples.map(esc).join(", ")})}</p>` : ""}</div>`;

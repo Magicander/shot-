@@ -111,6 +111,7 @@ EN_ERRORS = {
     "Klucz TMDB nie działa": "This TMDB key does not work",
     "Wybierz przynajmniej jeden pakiet": "Pick at least one pack",
     "Nie udało się dobrać pary aktorów": "Could not pick an actor pair",
+    "Bomba potrzebuje co najmniej 3 graczy": "Bomb needs at least 3 players",
     "Nie udało się dobrać pary aktorów w Filmrun": "Could not pick a Filmrun actor pair",
     "Za mało filmów w wybranych pakietach": "Not enough movies in the selected packs",
 }
@@ -429,6 +430,10 @@ class Handler(BaseHTTPRequestHandler):
                     except LookupError as e:
                         msg = "Nie udało się dobrać pary aktorów w Filmrun"
                         raise ApiError(400, msg)
+                    except ValueError as e:
+                        if str(e) == "players":
+                            raise ApiError(400, "Bomba potrzebuje co najmniej 3 graczy")
+                        raise
                 elif action == "next" and r.phase in ("round", "reveal"):
                     r.next()
                 elif action == "advance" and r.phase == "round":

@@ -329,54 +329,57 @@ def main():
         check(st.get("faces") and st["faces"][0]["id"] == aid and st["faces"][0]["photo"].endswith(f"/actor/{aid}.jpg"),
               "licytacja pokazuje zdjęcie aktora na karcie")
         adm.req("DELETE", f"/api/admin/questions/{qn['id']}")
-    ca, cb = Client(base, "pl"), Client(base, "en")
+    ca, cb, cc = Client(base, "pl"), Client(base, "en"), Client(base, "pl")
     ra = ca.req("POST", "/api/rooms", {"pack_id": pid, "name": "Ala"})
     codep, Ap = ra["code"], {"pid": ra["pid"], "token": ra["token"]}
     rb = cb.req("POST", f"/api/rooms/{codep}/join", {"name": "Bob"}); Bp = {"pid": rb["pid"], "token": rb["token"]}
-    ca.req("POST", f"/api/rooms/{codep}/setup", {**Ap, "modes": ["bomba"], "rounds": 1, "settings": {"bomb_fuse": "short", "bomb_check": True}})
+    # w dwie osoby Bomba jest niedostępna (potrzebny sędzia)
+    st2 = ca.req("GET", f"/api/rooms/{codep}?pid={Ap['pid']}&token={Ap['token']}")
+    check(not st2["avail"]["bomba"]["ok"] and st2["avail"]["bomba"]["reason"] == "players" and "bomba" not in st2["modes"], "Bomba niedostępna w dwie osoby")
+    rc = cc.req("POST", f"/api/rooms/{codep}/join", {"name": "Cyc"}); Cp = {"pid": rc["pid"], "token": rc["token"]}
+    ca.req("POST", f"/api/rooms/{codep}/setup", {**Ap, "modes": ["bomba"], "rounds": 1, "settings": {"bomb_fuse": "short"}})
     ca.req("POST", f"/api/rooms/{codep}/start", Ap)
     roomp = app.rooms[codep]
-    ca.req("POST", f"/api/rooms/{codep}/guess", {**Ap, "light": True})
+    check(roomp.task["sub"] == "join" and cb.req("POST", f"/api/rooms/{codep}/guess", {**Bp, "pass": True}).get("ok") is not True, "Dołącz: najpierw faza dołączania")
+    check(cb.req("POST", f"/api/rooms/{codep}/guess", {**Bp, "join": True})["ok"] and roomp.task["sub"] == "join", "Bob dołącza")
+    check(cc.req("POST", f"/api/rooms/{codep}/guess", {**Cp, "join": True})["ok"] and roomp.task["sub"] == "live", "Cyc dołącza: lont rusza")
+    check(ca.req("POST", f"/api/rooms/{codep}/guess", {**Ap, "join": True}).get("ok") is not True, "Ala (trzecia) nie dołączy")
     left0 = roomp.task["fuse_end"] - time.time()
+    hold = roomp.task["holder"]
+    H = Bp if hold == Bp["pid"] else Cp; Hc = cb if hold == Bp["pid"] else cc
     time.sleep(0.4)
-    check(cb.req("POST", f"/api/rooms/{codep}/guess", {**Bp, "check": True}).get("ok") is not True, "gracz nie pauzuje lontu")
-    check(ca.req("POST", f"/api/rooms/{codep}/guess", {**Ap, "check": True})["ok"] and roomp.task["sub"] == "check", "gospodarz klika Sprawdzam")
+    check(ca.req("POST", f"/api/rooms/{codep}/guess", {**Ap, "pass": True}).get("ok") is not True, "sędzia nie podaje bomby")
+    check(Hc.req("POST", f"/api/rooms/{codep}/guess", {**H, "pass": True})["ok"] and roomp.task["sub"] == "check", "trzymający klika Podaj bombę")
     sb = cb.req("GET", f"/api/rooms/{codep}?pid={Bp['pid']}&token={Bp['token']}")
     leakp = json.dumps(sb)
-    check(sb["paused"] and not sb.get("can_check") and all(k not in leakp for k in ('"fuse_left"', '"heat_left"', '"fuse_end"', '"heat_at"')),
+    check(sb["paused"] and not sb.get("can_verdict") and all(k not in leakp for k in ('"fuse_left"', '"heat_left"', '"fuse_end"', '"heat_at"')),
           "pauza widoczna, pozostały czas nie wycieka")
+    check(ca.req("GET", f"/api/rooms/{codep}?pid={Ap['pid']}&token={Ap['token']}")["can_verdict"], "sędzia widzi Poprawnie?")
+    check(Hc.req("POST", f"/api/rooms/{codep}/guess", {**H, "verdict": True}).get("ok") is not True, "gracz nie ocenia sam siebie")
     time.sleep(1.2)
     check(roomp.phase == "round" and roomp.task["sub"] == "check", "zatrzymany lont nie wybucha")
-    ca.req("POST", f"/api/rooms/{codep}/guess", {**Ap, "resume": True})
+    ca.req("POST", f"/api/rooms/{codep}/guess", {**Ap, "verdict": False})
     rem = roomp.task["fuse_end"] - time.time()
-    check(roomp.task["sub"] == "live" and rem < left0, "Wznów: lont leci z pozostałym czasem")
-    ca.req("POST", f"/api/rooms/{codep}/setup", {**Ap, "settings": {"bomb_check": False}})  # too late, phase not lobby
-    # wyłączenie ustawienia: nowy pokój
-    ca2, cb2 = Client(base, "pl"), Client(base, "en")
-    ra = ca2.req("POST", "/api/rooms", {"pack_id": pid, "name": "Ala"})
-    code2, A2 = ra["code"], {"pid": ra["pid"], "token": ra["token"]}
-    cb2.req("POST", f"/api/rooms/{code2}/join", {"name": "Bob"})
-    ca2.req("POST", f"/api/rooms/{code2}/setup", {**A2, "modes": ["bomba"], "rounds": 1, "settings": {"bomb_check": False}})
-    ca2.req("POST", f"/api/rooms/{code2}/start", A2)
-    ca2.req("POST", f"/api/rooms/{code2}/guess", {**A2, "light": True})
-    st2 = ca2.req("GET", f"/api/rooms/{code2}?pid={A2['pid']}&token={A2['token']}")
-    check(not st2.get("can_check") and ca2.req("POST", f"/api/rooms/{code2}/guess", {**A2, "check": True}).get("ok") is not True,
-          "ustawienie wyłącza Sprawdzam w pokoju")
+    check(roomp.task["sub"] == "live" and rem < left0 and roomp.task["holder"] == hold, "Nie: lont leci z pozostałym czasem, bomba u tego samego gracza")
 
-    a, b = Client(base, "pl"), Client(base, "en")
+    a, b, c = Client(base, "pl"), Client(base, "en"), Client(base, "pl")
     ra = a.req("POST", "/api/rooms", {"pack_id": pid, "name": "Ala"})
     code = ra["code"]; A = {"pid": ra["pid"], "token": ra["token"]}
     rb = b.req("POST", f"/api/rooms/{code}/join", {"name": "Bob"}); B = {"pid": rb["pid"], "token": rb["token"]}
+    rc = c.req("POST", f"/api/rooms/{code}/join", {"name": "Cyc"}); C = {"pid": rc["pid"], "token": rc["token"]}
     a.req("POST", f"/api/rooms/{code}/setup", {**A, "modes": ["bomba", "hotbuzz"], "rounds": 2, "settings": {"order": "fixed"}})
     a.req("POST", f"/api/rooms/{code}/start", A)
     room = app.rooms[code]
     check([t["mode"] for t in room.plan] == ["bomba", "hotbuzz"], "plan: Bomba, potem Hot buzz")
     sb = b.req("GET", f"/api/rooms/{code}?pid={B['pid']}&token={B['token']}")
-    check(sb["mode"] == "bomba" and sb["prompt"] and "examples" not in sb and not sb["can_judge"], "Bomba: Bob widzi kategorię, nie ocenia")
-    check(b.req("POST", f"/api/rooms/{code}/guess", {**B, "light": True}).get("ok") is False, "Bob nie zapala lontu")
-    check(a.req("POST", f"/api/rooms/{code}/guess", {**A, "light": True})["ok"], "gospodarz zapala lont")
-    h0 = room.task["holder"]
-    check(a.req("POST", f"/api/rooms/{code}/guess", {**A, "verdict": True})["ok"] and room.task["holder"] != h0, "dobra: bomba przechodzi")
+    check(sb["mode"] == "bomba" and sb["prompt"] and "examples" not in sb and not sb["can_judge"] and sb["can_join"], "Bomba: Bob widzi kategorię i Dołącz")
+    check(b.req("POST", f"/api/rooms/{code}/guess", {**B, "join": True})["ok"], "Bob dołącza")
+    check(c.req("POST", f"/api/rooms/{code}/guess", {**C, "join": True})["ok"] and room.task["judge"] == A["pid"], "Cyc dołącza, Ala sędziuje")
+    sa = a.req("GET", f"/api/rooms/{code}?pid={A['pid']}&token={A['token']}")
+    check(sa["can_judge"] and sa["examples"] is not None and not sa["can_join"], "sędzia widzi przykłady")
+    h0 = room.task["holder"]; HC = b if h0 == B["pid"] else c; HP = B if h0 == B["pid"] else C
+    check(HC.req("POST", f"/api/rooms/{code}/guess", {**HP, "pass": True})["ok"], "trzymający podaje bombę")
+    check(a.req("POST", f"/api/rooms/{code}/guess", {**A, "verdict": True})["ok"] and room.task["holder"] != h0, "Tak: bomba przechodzi")
     sb = b.req("GET", f"/api/rooms/{code}?pid={B['pid']}&token={B['token']}")
     leak = json.dumps(sb)
     check(not any(k in leak for k in ('"fuse_end"', '"heat_at"', '"fuse":', '"lit_at"', '"fuse_left"', '"heat_left"')) and sb["heat"] in (0, 1, 2, 3), "stan nie zdradza czasu lontu")
@@ -385,7 +388,8 @@ def main():
     check(sa["phase"] == "reveal" and sa["answer"]["exploded"] and sa["untimed"], "wybuch kończy rundę, odsłona czeka")
     pts = {p["name"]: p["history"][-1] for p in sa["players"]}
     loser = sa["answer"]["loser_name"]
-    check(pts[loser] == 0 and all(v >= 500 for k, v in pts.items() if k != loser), "punkty Bomby: przegrany 0, reszta 500+")
+    other = [n for n in ("Bob", "Cyc") if n != loser][0]
+    check(pts[loser] == 0 and pts[other] == 600 and pts["Ala"] == 0, "punkty Bomby: przegrany 0, drugi gracz 500+100, sędzia 0")
     a.req("POST", f"/api/rooms/{code}/next", A)
     t = room.task
     check(t["mode"] == "hotbuzz" and t["clip"].startswith("/music/") and t["movie"]["id"] in ids[:5], "Hot buzz: klip z bazy")
@@ -398,7 +402,7 @@ def main():
     check(a.req("POST", f"/api/rooms/{code}/guess", {**A, "buzz": True})["ok"], "Ala wciska po wznowieniu")
     ans = t["movie"]["pl_title"] or t["movie"]["title"]
     rr = a.req("POST", f"/api/rooms/{code}/guess", {**A, "text": ans})
-    check(rr["correct"] and 500 <= rr["points"] // room.mult() <= 1000, f"Ala zgaduje po muzyce: +{rr.get('points')}")
+    check(rr["correct"] and rr["points"] // room.mult() == 500, f"Ala zgaduje po muzyce: stałe 500 (+{rr.get('points')})")
     sa = a.req("GET", f"/api/rooms/{code}?pid={A['pid']}&token={A['token']}")
     check(sa["phase"] == "reveal" and sa["answer"]["winner_name"] == "Ala" and len(sa["answer"]["tries"]) == 2, "odsłona Hot buzz")
     a.req("POST", f"/api/rooms/{code}/next", A)

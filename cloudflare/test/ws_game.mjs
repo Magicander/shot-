@@ -162,10 +162,12 @@ A.ws.close(); B2.ws.close();
 if (data.avail.bomba && data.avail.bomba.ok && data.avail.hotbuzz && data.avail.hotbuzz.ok) {
   const c4 = await post("/api/rooms", { pack_id: PACK, rounds: 2, modes: ["bomba", "hotbuzz"], name: "Ala" });
   const j4 = await post(`/api/rooms/${c4.code}/join`, { name: "Bob" });
-  const NA = client(c4.code, c4, "pl"), NB = client(c4.code, j4, "en");
-  await Promise.all([NA.open, NB.open]);
-  await until(NA, s => s && s.players.length === 2 && s.players.every(p => p.online));
-  await NA.rpc("setup", { modes: ["bomba", "hotbuzz"], rounds: 2, settings: { bomb_fuse: "short", buzz_answer: 6, bomb_check: true } });
+  const k4 = await post(`/api/rooms/${c4.code}/join`, { name: "Cyc" });
+  const NA = client(c4.code, c4, "pl"), NB = client(c4.code, j4, "en"), NC = client(c4.code, k4, "pl");
+  await Promise.all([NA.open, NB.open, NC.open]);
+  await until(NA, s => s && s.players.length === 3 && s.players.every(p => p.online));
+  const byPid = { [c4.pid]: NA, [j4.pid]: NB, [k4.pid]: NC };
+  await NA.rpc("setup", { modes: ["bomba", "hotbuzz"], rounds: 2, settings: { bomb_fuse: "short", buzz_answer: 6 } });
   await NA.rpc("start");
   const played = new Set();
   for (;;) {
@@ -174,39 +176,47 @@ if (data.avail.bomba && data.avail.bomba.ok && data.avail.hotbuzz && data.avail.
     const round = NA.s.round, mode = NA.s.mode; played.add(mode);
     if (mode === "bomba") {
       await until(NB, s => s.phase === "round" && s.mode === "bomba");
-      check(NA.s.can_judge && !NB.s.can_judge && Array.isArray(NA.s.examples) && !("examples" in NB.s), "bomba: ocenia gospodarz, przykłady tylko u niego");
-      const no = await NB.rpc("guess", { light: true }); check(!(no.ok && no.d && no.d.ok), "bomba: gracz nie zapala lontu");
-      await NA.rpc("guess", { light: true });
+      check(NA.s.sub === "join" && NA.s.can_join && NB.s.can_join && NC.s.can_join && NA.s.prompt, "bomba: wszyscy widzą temat i Dołącz");
+      const early = await NB.rpc("guess", { pass: true }); check(!(early.ok && early.d && early.d.ok), "bomba: w fazie Dołącz nie ma podawania");
+      const j1 = await NB.rpc("guess", { join: true }); check(j1.ok && j1.d && j1.d.ok, "bomba: Bob dołącza");
+      await until(NA, s => s.joined && s.joined.length === 1);
+      check(NA.s.sub === "join" && !NB.s.can_join && NC.s.can_join, "bomba: po jednym dołączeniu lont jeszcze nie rusza");
+      const j2 = await NC.rpc("guess", { join: true }); check(j2.ok && j2.d && j2.d.ok, "bomba: Cyc dołącza");
       await until(NA, s => s.sub === "live");
+      const j3 = await NA.rpc("guess", { join: true }); check(!(j3.ok && j3.d && j3.d.ok) && !NA.s.can_join, "bomba: trzecia osoba nie dołączy");
+      check(NA.s.can_judge && NA.s.role === "judge" && !NB.s.can_judge && Array.isArray(NA.s.examples) && !("examples" in NB.s) && !("examples" in NC.s), "bomba: sędzia (Ala) widzi przykłady, gracze nie");
       const raw = JSON.stringify(NB.s);
       check(!/"fuse_end"|"heat_at"|"lit_at"|"fuse":|"fuse_left"|"heat_left"/.test(raw), "bomba: stan nie zdradza czasu lontu");
-      const h0 = NA.s.holder; await NA.rpc("guess", { verdict: true });
-      await until(NA, s => s.holder !== h0);
-      check(NA.s.passes === 1, "bomba: dobra przekazuje bombę");
+      const h0 = NA.s.holder, H0 = byPid[h0], O0 = h0 === j4.pid ? NC : NB;
+      const notHolder = await O0.rpc("guess", { pass: true }); check(!(notHolder.ok && notHolder.d && notHolder.d.ok), "bomba: podać może tylko trzymający");
+      const judgePass = await NA.rpc("guess", { pass: true }); check(!(judgePass.ok && judgePass.d && judgePass.d.ok), "bomba: sędzia nie podaje bomby");
       await sleep(700);
-      const h1 = NA.s.holder; await NA.rpc("guess", { verdict: false });
-      await sleep(200); check(NA.s.holder === h1 && NA.s.misses >= 1, "bomba: zła - ten sam gracz dalej");
-      const noChk = await NB.rpc("guess", { check: true });
-      check(!(noChk.ok && noChk.d && noChk.d.ok), "bomba: gracz nie klika Sprawdzam");
-      check(NA.s.can_check && !NB.s.can_check, "bomba: Sprawdzam tylko u sędziego");
-      await NA.rpc("guess", { check: true });
+      await H0.rpc("guess", { pass: true });
       await until(NA, s => s.paused || s.sub === "check");
-      check(NA.s.paused && NB.s.paused && NA.s.can_resume && !NB.s.can_resume, "bomba: pauza widoczna u wszystkich");
+      check(NA.s.paused && NB.s.paused && NC.s.paused && NA.s.can_verdict && !NB.s.can_verdict && !NC.s.can_verdict, "bomba: pauza u wszystkich, Poprawnie? tylko u sędziego");
       const pRaw = JSON.stringify(NA.s) + JSON.stringify(NB.s);
       check(!/"fuse_end"|"heat_at"|"lit_at"|"fuse":|"fuse_left"|"heat_left"/.test(pRaw), "bomba: pauza nie wycieka pozostałym czasem");
+      const selfV = await H0.rpc("guess", { verdict: true }); check(!(selfV.ok && selfV.d && selfV.d.ok), "bomba: gracz nie ocenia sam siebie");
       await sleep(3000);
-      check(NA.s.phase === "round" && (NA.s.paused || NA.s.sub === "check"), "bomba: zatrzymany lont nie wybucha przez 3 s");
-      await NA.rpc("guess", { resume: true });
-      await until(NA, s => s.sub === "live" && !s.paused);
-      check(NA.s.holder === h1 && !NA.s.paused, "bomba: Wznów wraca do gry z tym samym trzymającym");
+      check(NA.s.phase === "round" && NA.s.sub === "check", "bomba: zatrzymany lont nie wybucha przez 3 s");
+      await NA.rpc("guess", { verdict: true });
+      await until(NA, s => s.sub === "live" && s.holder !== h0);
+      check(NA.s.passes === 1 && !NA.s.paused, "bomba: Tak przekazuje bombę drugiemu graczowi, lont tyka");
+      const h1 = NA.s.holder, H1 = byPid[h1];
+      await sleep(700);
+      await H1.rpc("guess", { pass: true });
+      await until(NA, s => s.sub === "check");
+      await NA.rpc("guess", { verdict: false });
+      await until(NA, s => s.sub === "live");
+      check(NA.s.holder === h1 && NA.s.misses >= 1, "bomba: Nie - ta sama osoba trzyma bombę");
       const t0 = Date.now(), heats = new Set();
       while (NA.s.phase === "round" && Date.now() - t0 < 40000) { heats.add(NA.s.heat); await sleep(200); }
       await until(NA, s => s.phase === "reveal", 5000);
       const el = (Date.now() - t0) / 1000;
       check(NA.s.answer && NA.s.answer.exploded && NA.s.answer.loser === h1, `bomba: wybuch z alarmu serwera po ~${el.toFixed(0)} s, przegrywa trzymający`);
       check(heats.size >= 2, `bomba: tykanie przyspiesza (fazy ${[...heats].join(",")})`);
-      const res = NA.s.answer.results || [], lo = res.find(x => x.lost), ot = res.find(x => !x.lost);
-      check(lo && ot && lo.points < ot.points && ot.points >= 500, `bomba: runda ${ot && ot.name} +${ot && ot.points}, ${lo && lo.name} +${lo && lo.points}`);
+      const res = NA.s.answer.results || [], lo = res.find(x => x.lost), ot = res.find(x => x.role === "bomb" && !x.lost), jd = res.find(x => x.role === "judge");
+      check(lo && ot && jd && lo.points === 0 && ot.points === 600 && jd.points === 0, `bomba: drugi gracz +${ot && ot.points}, przegrany +${lo && lo.points}, sędzia +${jd && jd.points}`);
     } else if (mode === "hotbuzz") {
       await until(NB, s => s.phase === "round" && s.mode === "hotbuzz");
       const id = +NA.s.clip.match(/(\d+)\.mp3/)[1], m = byId.get(id);
@@ -227,13 +237,31 @@ if (data.avail.bomba && data.avail.bomba.ok && data.avail.hotbuzz && data.avail.
       await sleep(900);
       await NA.rpc("guess", { buzz: true });
       const ok = await NA.rpc("guess", { text: (m.pl_title || m.title).toLowerCase() });
-      check(ok.d && ok.d.correct && ok.d.points >= 500, `hotbuzz: Ala "${m.pl_title || m.title}" +${ok.d && ok.d.points}`);
+      check(ok.d && ok.d.correct && ok.d.points === 500, `hotbuzz: Ala "${m.pl_title || m.title}" stałe +${ok.d && ok.d.points}`);
     }
     await until(NA, s => s.phase === "reveal" || s.round !== round);
     if (NA.s.phase === "reveal") { check(NA.s.untimed, `${mode}: wyniki czekają na gospodarza`); await NA.rpc("next"); }
   }
   check(played.has("bomba") && played.has("hotbuzz"), "rozegrano Bombę i Hot buzz");
-  NA.ws.close(); NB.ws.close();
+  NA.ws.close(); NB.ws.close(); NC.ws.close();
+  // dwie osoby: Bomba niedostępna; trzy osoby bez klikania: po 15 s alarm DO dolosowuje graczy
+  const c5 = await post("/api/rooms", { pack_id: PACK, rounds: 1, modes: ["bomba"], name: "Ala" });
+  const j5 = await post(`/api/rooms/${c5.code}/join`, { name: "Bob" });
+  const PA = client(c5.code, c5, "pl"), PB = client(c5.code, j5, "pl");
+  await Promise.all([PA.open, PB.open]);
+  await until(PA, s => s && s.players.length === 2 && s.players.every(p => p.online));
+  check(!PA.s.avail.bomba.ok && PA.s.avail.bomba.reason === "players" && !PA.s.modes.includes("bomba"), "bomba: w dwie osoby niedostępna");
+  const k5 = await post(`/api/rooms/${c5.code}/join`, { name: "Cyc" });
+  const PC = client(c5.code, k5, "pl"); await PC.open;
+  await until(PA, s => s && s.players.length === 3 && s.avail.bomba.ok);
+  await PA.rpc("setup", { modes: ["bomba"], rounds: 1, settings: { bomb_fuse: "long" } });
+  await PA.rpc("start");
+  await until(PA, s => s.phase === "round" && s.mode === "bomba" && s.sub === "join");
+  const tj = Date.now();
+  await until(PA, s => s.sub === "live", 25000);
+  const tl = (Date.now() - tj) / 1000;
+  check(tl > 12 && tl < 22 && PA.s.joined.length === 2 && PA.s.judge, `bomba: bez klikania alarm DO dolosowuje graczy po ~${tl.toFixed(0)} s`);
+  PA.ws.close(); PB.ws.close(); PC.ws.close();
 } else check(false, "build bez Bomby/Hot buzz - zbuduj z bazy z muzyką");
 // Topmaker: gra osobna (bez pakietów) przez prawdziwe WebSockety Durable Object
 {
